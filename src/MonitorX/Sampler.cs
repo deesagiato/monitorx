@@ -7,6 +7,7 @@ namespace MonitorX;
 public sealed class Sampler : IDisposable
 {
     private Computer? hardware;
+    private readonly DiskCounters disks = new();
     private string? hardwareError;
     private Dictionary<(int Pid, long Start), double> previous = new();
     private double lastProcessTime;
@@ -36,7 +37,12 @@ public sealed class Sampler : IDisposable
             .OrderByDescending(g => g.Key.Category == "GpuNvidia").ThenByDescending(g => g.Count()).FirstOrDefault();
         var gpuSensors = gpuDevice?.ToList() ?? new List<SensorReading>();
         var gpu = Max(gpuSensors, s => s.Type == "Load" && (s.Name.Equals("GPU Core", StringComparison.OrdinalIgnoreCase) || s.Name.Equals("GPU 3D", StringComparison.OrdinalIgnoreCase)));
-        var disk = Max(sensors, s => s.Category == "Storage" && s.Type == "Load" && s.Name.Contains("Activity", StringComparison.OrdinalIgnoreCase));
+        var diskRows = disks.Read();
+        var windowsDisk = diskRows.Select(x => x.ActivePercent).DefaultIfEmpty().Max();
+        var hardwareDisk = Max(sensors, s => s.Category == "Storage" && s.Type == "Load" && s.Name.Contains("Activity", StringComparison.OrdinalIgnoreCase));
+        var disk = windowsDisk ?? hardwareDisk;
+        var diskSource = windowsDisk.HasValue ? "Contatori Windows" : hardwareDisk.HasValue ? "Sensori hardware" : "Non disponibile";
+        if (disks.Warning != null) warning = string.Join(" · ", new[] { warning, disks.Warning }.Where(s => !string.IsNullOrWhiteSpace(s)));
         var vram = Max(gpuSensors, s => s.Type == "Load" && s.Name.Equals("GPU Memory", StringComparison.OrdinalIgnoreCase));
         if (vram == null)
         {
@@ -46,10 +52,11 @@ public sealed class Sampler : IDisposable
             total ??= used + free;
             if (used != null && total > 0) vram = Math.Clamp(100 * used.Value / total.Value, 0, 100);
         }
-        var cpuTemp = Max(sensors, s => s.Category == "Cpu" && s.Type == "Temperature" && (s.Name.Contains("Package") || s.Name.Contains("Tctl") || s.Name.Contains("Tdie") || s.Name.Contains("Core")));
-        var gpuTemp = Max(gpuSensors, s => s.Type == "Temperature" && s.Name.Equals("GPU Core", StringComparison.OrdinalIgnoreCase));
+        var cpuTemp = Max(sensors, s => s.Category == "Cpu" && s.Type == "Temperature" && s.Value > 0 && s.Value < 150 && (s.Name.Contains("Package", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Tctl", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Tdie", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase) || s.Name.Contains("CCD", StringComparison.OrdinalIgnoreCase)));
+        var gpuTemp = Max(gpuSensors, s => s.Type == "Temperature" && s.Value > 0 && s.Value < 150 && s.Name.Equals("GPU Core", StringComparison.OrdinalIgnoreCase));
+        var clockMhz = Max(sensors, s => s.Category == "Cpu" && s.Type == "Clock" && s.Value > 0 && s.Name.Contains("Core", StringComparison.OrdinalIgnoreCase));
         var processes = Processes();
-        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning);
+        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning, diskRows, diskSource, clockMhz);
     }
 
     private static double? Max(IEnumerable<SensorReading> readings, Func<SensorReading, bool> predicate) =>
@@ -59,7 +66,7 @@ public sealed class Sampler : IDisposable
     {
         device.Update();
         foreach (var sensor in device.Sensors)
-            if (sensor.Value is float value && float.IsFinite(value))
+            if (sensor.Value is float value && float.IsFinite(value) && (sensor.SensorType != SensorType.Temperature || (value > 0 && value < 150)))
                 readings.Add(new(device.Name, device.HardwareType.ToString(), sensor.SensorType.ToString(), sensor.Name, value));
         foreach (var child in device.SubHardware) Collect(child, readings);
     }

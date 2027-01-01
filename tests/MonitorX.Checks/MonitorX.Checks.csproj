@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup><PackageReference Include="System.Management" Version="8.0.0" />
+    <Compile Include="../../src/MonitorX/Models.cs" Link="Models.cs" />
+    <Compile Include="../../src/MonitorX/DiskCounters.cs" Link="DiskCounters.cs" />
+  </ItemGroup>
+</Project>

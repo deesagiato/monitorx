@@ -52,18 +52,24 @@ public partial class MainWindow : Window
         GpuText.Text = Percent(s.Gpu); GpuBar.Value = s.Gpu ?? 0;
         DiskText.Text = Percent(s.Disk); DiskBar.Value = s.Disk ?? 0;
         CpuTemp.Text = "Temperatura " + Temp(s.CpuTemp);
+        CpuClock.Text = s.CpuClockMhz is double mhz ? $"Core max {mhz/1000:0.00} GHz" : "Frequenza N/D";
+        DiskSourceText.Text = s.DiskSource;
+        DiskGrid.ItemsSource = s.Disks;
+        DiskStatus.Text = s.Disks.Count > 0 ? $"{s.Disks.Count} dischi · latenza media delle operazioni concluse (N/D se nessuna)" : "Contatori Windows non disponibili o non ancora inizializzati.";
         GpuTemp.Text = "Temperatura " + Temp(s.GpuTemp);
         VramText.Text = "VRAM " + Percent(s.Vram);
         ProcessGrid.ItemsSource = s.Processes;
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.0 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
+        Footer.Text = $"Monitoraggio locale • v0.1.1 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
         if (s.CpuTemp >= 90) notices.Add("CPU calda: verificare limiti specifici del modello e frequenze.");
         if (s.GpuTemp >= 85) notices.Add("GPU calda: confrontare con i limiti del modello.");
         if (s.Gpu == null || s.Disk == null) notices.Add("Alcuni sensori non sono disponibili; N/D non equivale a zero.");
+        if (s.CpuTemp == null) notices.Add("Temperatura CPU non esposta o non valida. Se desideri, prova un avvio come amministratore; non tutti i driver espongono questo dato.");
+        foreach (var d in s.Disks.Where(d => d.ActivePercent >= 85 && d.LatencyMs >= 20)) notices.Add($"Disco {d.Name}: attività alta e latenza {d.LatencyMs:0.0} ms; verificare se coincide con uno scatto.");
         if (s.SampleMs > 1000) notices.Add("L'acquisizione supera un secondo: intervallo effettivo maggiore.");
         if (!string.IsNullOrEmpty(s.SensorWarning)) notices.Add("Sensori: " + s.SensorWarning);
         InsightText.Text = notices.Count == 0 ? "Nessuna soglia indicativa superata nel campione corrente. Un rallentamento breve può comunque sfuggire." : string.Join("\n", notices);
@@ -138,7 +144,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.0", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, Samples=samples };
+        var report = new { Version="0.1.1", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";

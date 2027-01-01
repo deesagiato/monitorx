@@ -8,16 +8,16 @@
         <Button Click="Export" Background="#286F70">Esporta report</Button>
       </StackPanel>
     </Grid>
-    <TextBlock DockPanel.Dock="Bottom" x:Name="Footer" Foreground="{StaticResource Muted}" Text="Monitoraggio locale • v0.1.0" Margin="0,15,0,0"/>
+    <TextBlock DockPanel.Dock="Bottom" x:Name="Footer" Foreground="{StaticResource Muted}" Text="Monitoraggio locale • v0.1.1" Margin="0,15,0,0"/>
     <TabControl Background="#10141C" BorderThickness="0" Padding="0,14,0,0">
       <TabItem Header="Panoramica">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel>
             <UniformGrid Columns="4" Margin="0,0,0,14">
-              <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="CPU"/><TextBlock x:Name="CpuText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="CpuBar" Height="5" Maximum="100" Foreground="#56BECA" Background="#29364B"/><TextBlock x:Name="CpuTemp" Text="Temperatura N/D" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
+              <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="CPU"/><TextBlock x:Name="CpuText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="CpuBar" Height="5" Maximum="100" Foreground="#56BECA" Background="#29364B"/><TextBlock x:Name="CpuTemp" Text="Temperatura N/D" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/><TextBlock x:Name="CpuClock" Text="Frequenza N/D" Foreground="{StaticResource Muted}"/></StackPanel></Border>
               <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="RAM"/><TextBlock x:Name="RamText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="RamBar" Height="5" Maximum="100" Foreground="#B894ED" Background="#29364B"/><TextBlock Text="Memoria fisica" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
               <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="GPU"/><TextBlock x:Name="GpuText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="GpuBar" Height="5" Maximum="100" Foreground="#63D7A6" Background="#29364B"/><TextBlock x:Name="GpuTemp" Text="Temperatura N/D" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/><TextBlock x:Name="VramText" Text="VRAM N/D" Foreground="{StaticResource Muted}"/></StackPanel></Border>
-              <Border Style="{StaticResource Tile}" Margin="0"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="DISCO (max)"/><TextBlock x:Name="DiskText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="DiskBar" Height="5" Maximum="100" Foreground="#F6B96F" Background="#29364B"/><TextBlock Text="Attività più alta rilevata" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
+              <Border Style="{StaticResource Tile}" Margin="0"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="DISCO (max)"/><TextBlock x:Name="DiskText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="DiskBar" Height="5" Maximum="100" Foreground="#F6B96F" Background="#29364B"/><TextBlock x:Name="DiskSourceText" Text="Attività più alta rilevata" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
             </UniformGrid>
             <Border Style="{StaticResource Tile}" Margin="0,0,0,14">
               <StackPanel>
@@ -29,6 +29,22 @@
             <Border Style="{StaticResource Tile}" Margin="0"><StackPanel><TextBlock Text="Processi più attivi" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,10"/><DataGrid x:Name="ProcessGrid" Height="240"><DataGrid.Columns><DataGridTextColumn Header="Processo" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="90"/><DataGridTextColumn Header="CPU %" Binding="{Binding Cpu, TargetNullValue=N/D}" Width="110"/><DataGridTextColumn Header="RAM MB" Binding="{Binding RamMb}" Width="130"/></DataGrid.Columns></DataGrid></StackPanel></Border>
           </StackPanel>
         </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Dischi">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+            <TextBlock Text="Attività dei dischi fisici" FontSize="19" FontWeight="SemiBold"/>
+            <TextBlock x:Name="DiskStatus" Text="In attesa di due campioni Windows…" Foreground="{StaticResource Muted}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+          </StackPanel>
+          <DataGrid x:Name="DiskGrid"><DataGrid.Columns>
+            <DataGridTextColumn Header="Disco / volumi" Binding="{Binding Name}" Width="2*"/>
+            <DataGridTextColumn Header="Attività %" Binding="{Binding ActivePercent, StringFormat=N1, TargetNullValue=N/D}" Width="*"/>
+            <DataGridTextColumn Header="Lettura MB/s" Binding="{Binding ReadMbps, StringFormat=N2, TargetNullValue=N/D}" Width="*"/>
+            <DataGridTextColumn Header="Scrittura MB/s" Binding="{Binding WriteMbps, StringFormat=N2, TargetNullValue=N/D}" Width="*"/>
+            <DataGridTextColumn Header="Latenza ms" Binding="{Binding LatencyMs, StringFormat=N2, TargetNullValue=N/D}" Width="*"/>
+            <DataGridTextColumn Header="Coda I/O" Binding="{Binding QueueLength}" Width="*"/>
+          </DataGrid.Columns></DataGrid>
+        </DockPanel>
       </TabItem>
       <TabItem Header="Sensori">
         <DockPanel Margin="0,0,0,4"><TextBlock DockPanel.Dock="Top" Text="Valori esposti dai driver · unità definite dal tipo di sensore" Foreground="{StaticResource Muted}" Margin="0,0,0,10"/><DataGrid x:Name="SensorGrid"><DataGrid.Columns><DataGridTextColumn Header="Dispositivo" Binding="{Binding Device}" Width="2*"/><DataGridTextColumn Header="Tipo" Binding="{Binding Type}" Width="*"/><DataGridTextColumn Header="Sensore" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Valore" Binding="{Binding Value, StringFormat=N2}" Width="110"/></DataGrid.Columns></DataGrid></DockPanel>
