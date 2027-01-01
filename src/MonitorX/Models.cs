@@ -1,6 +1,6 @@
 namespace MonitorX;
 
-public record SensorReading(string Device, string Category, string Type, string Name, double Value);
+public record SensorReading(string Device, string Category, string Type, string Name, double Value,string? Id=null);
 public record ProcessReading(string Name, int Pid, double? Cpu, double RamMb);
 public record Snapshot(DateTimeOffset Time, double? Cpu, double? Ram, double? Gpu, double? Disk,
     double? CpuTemp, double? GpuTemp, double? Vram, double SampleMs,
@@ -17,7 +17,8 @@ public record DiskReading(string Name, double? ActivePercent, double? ReadMbps, 
 public record DetailReading(string Group, string Name, string Value);
 public record BootReading(DateTime Time, long? TotalMs, long? MainMs, long? PostMs);
 public record FolderScan(string Root, List<string> Empty, int Visited, int Skipped, bool Limited);
-public record CpuBenchmark(DateTimeOffset Time, int Threads, double SingleMiBs, double MultiMiBs);
+public record CpuBenchmark(DateTimeOffset Time, int Threads, double SingleMiBs, double MultiMiBs,int SingleSeconds=3,int MultiSeconds=3,string PowerPlan="N/D",string TestVersion="sha256-1",double? PeakCpuTemp=null,double? PeakCpuClock=null,List<BenchmarkPoint>? Timeline=null);
+public record BenchmarkPoint(double Seconds,double MiBs,string Phase);
 
 public record ServiceReading(string Name,string DisplayName,string State,string StartMode,string Path,string Account,uint? Pid,string Note,int RelatedErrors);
 public record ProgramReading(string Name,string Publisher,string Version,string Location,string RegistryHive,string RegistryView,string Key,string? MsiProductCode,string Note);
@@ -31,3 +32,9 @@ public record DriverChange(DateTimeOffset Detected,string DeviceId,string Name,s
 public record DriverAuditResult(DateTimeOffset Captured,List<DriverReading> Drivers,List<DriverChange> Changes,List<string> Warnings,List<EventReading> Events);
 public record DriverUpdateResult(DateTimeOffset Checked,List<DriverCandidate> Candidates,string Status);
 public record DriverLocalPackages(DateTimeOffset Checked,string DeviceId,string Name,string Output,int? ExitCode);
+
+public record ResidueReading(string Kind,string Name,string Path,string Risk,string Reason,long? Bytes=null,int? Count=null){public double? MiB=>Bytes/1048576d;}
+public record ResidueResult(DateTimeOffset Time,List<ResidueReading> Candidates,List<string> Warnings,int Visited,bool Limited);
+public record SensorSummary(string Device,string Category,string Type,string Name,string Unit,double Current,double Min,double Average,double Max,int Samples,string Id);
+public record DuplicateResult(string Root,List<DuplicateEntry> Files,int Visited,long HashedBytes,bool Limited,int Skipped);
+public record DuplicateEntry(string Group,string Path,long Bytes){public double MiB=>Bytes/1048576d;}

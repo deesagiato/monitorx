@@ -97,7 +97,7 @@ public sealed class Sampler : IDisposable
         device.Update();
         foreach (var sensor in device.Sensors)
             if (sensor.Value is float value && float.IsFinite(value) && (sensor.SensorType != SensorType.Temperature || (value > 0 && value < 150)) && (sensor.SensorType != SensorType.Clock || value > 0))
-                readings.Add(new(device.Name, device.HardwareType.ToString(), sensor.SensorType.ToString(), sensor.Name, value));
+                readings.Add(new(device.Name, device.HardwareType.ToString(), sensor.SensorType.ToString(), sensor.Name, value,sensor.Identifier.ToString()));
         foreach (var child in device.SubHardware) Collect(child, readings);
     }
 

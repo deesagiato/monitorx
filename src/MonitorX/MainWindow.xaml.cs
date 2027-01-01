@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         PrivilegeText.Text = elevated ? "Amministratore · riapri normalmente per installare aggiornamenti" : "Modalità standard";
         AdminButton.IsEnabled = !elevated;
         if(elevated) AdminButton.Content = "Privilegi amministrativi attivi";
+        try{benchmarkHistory=BenchmarkHistory.Read();BenchmarkGrid.ItemsSource=benchmarkHistory;}catch(Exception ex){BenchmarkStatus.Text="Storico: "+ex.Message;}
         _ = Task.Run(MonitorLoop); await CheckUpdateCore();
     }
     private void WindowStateChanged(object? sender, EventArgs e) => minimized = WindowState == WindowState.Minimized;
@@ -39,7 +40,7 @@ public partial class MainWindow : Window
         ModeButton.Content = lightweight ? "Leggero · 2 s" : "Dettagliato · 1 s";
     }
     private void Elevate(object sender,RoutedEventArgs e) {
-        if(elevated || relaunching || driverTransferBusy) return;
+        if(elevated || relaunching || driverTransferBusy || benchmarkCancel!=null) return;
         if(MessageBox.Show(this,"MonitorX si riavvierà con privilegi amministrativi. Esporta prima il report se vuoi conservare questa sessione. Procedere?","Avvio amministratore",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         try {
             relaunching=true;
@@ -79,6 +80,8 @@ public partial class MainWindow : Window
         history.Enqueue(s);
         while (history.Count > 3600 || (history.Count > 1 && s.Time - history.Peek().Time > TimeSpan.FromHours(1))) history.Dequeue();
         count++;
+        AccumulateSensors(s);
+        if(benchmarkCancel!=null){if(s.CpuTemp is double temp){benchmarkPeakTemp=Math.Max(benchmarkPeakTemp??temp,temp);if(temp>=90){benchmarkThermalStop=true;benchmarkCancel.Cancel();}}if(s.CpuClockMhz is double peakMhz)benchmarkPeakClock=Math.Max(benchmarkPeakClock??peakMhz,peakMhz);}
         if (minimized) return;
         CpuText.Text = Percent(s.Cpu); CpuBar.Value = s.Cpu ?? 0;
         RamText.Text = Percent(s.Ram); RamBar.Value = s.Ram ?? 0;
@@ -93,9 +96,9 @@ public partial class MainWindow : Window
         VramText.Text = "VRAM " + Percent(s.Vram);
         if (ProcessGrid.IsVisible && !ReferenceEquals(ProcessGrid.ItemsSource,s.Processes)) ProcessGrid.ItemsSource = s.Processes;
         if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
-        if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
+        if (SensorGrid.IsVisible) ShowSensors();
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.6 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
+        Footer.Text = $"Monitoraggio locale • v0.1.7 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -141,6 +144,7 @@ public partial class MainWindow : Window
     }
     private void TogglePause(object sender, RoutedEventArgs e)
     {
+        if(benchmarkCancel!=null){BenchmarkStatus.Text="Interrompi prima il benchmark per mettere in pausa i sensori.";return;}
         paused = !paused;
         PauseButton.Content = paused ? "Riprendi" : "Pausa";
         if (paused) StatusText.Text = "Monitoraggio in pausa";
@@ -180,7 +184,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.6", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Drivers=driverAudit, DriverUpdates=driverUpdates, DriverTransfers=driverTransfers.ToArray(), LocalDriverPackages=localDriverPackages, Benchmark=benchmark, Samples=samples };
+        var report = new { Version="0.1.7", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Residues=residues, Duplicates=duplicates, SensorStatistics=SensorRows(), Drivers=driverAudit, DriverUpdates=driverUpdates, DriverTransfers=driverTransfers.ToArray(), LocalDriverPackages=localDriverPackages, Benchmark=benchmark, BenchmarkHistory=benchmarkHistory, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
@@ -205,15 +209,83 @@ public partial class MainWindow : Window
         finally { folderCancel=null; FolderButton.IsEnabled=true; CancelFolderButton.IsEnabled=false; }
     }
     private void CancelFolders(object sender,RoutedEventArgs e)=>folderCancel?.Cancel();
+    private CancellationTokenSource? benchmarkCancel;
+    private double? benchmarkPeakTemp,benchmarkPeakClock;
+    private bool benchmarkThermalStop;
+    private List<CpuBenchmark> benchmarkHistory=new();
     private async void RunBenchmark(object sender,RoutedEventArgs e) {
-        if(MessageBox.Show(this,"Il test usa intensamente la CPU per circa sei secondi. Procedere?","Benchmark",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
-        BenchmarkButton.IsEnabled=false; BenchmarkStatus.Text="Test in corso…";
+        if(benchmarkCancel!=null)return;
+        int.TryParse((BenchmarkDuration.SelectedItem as ComboBoxItem)?.Tag?.ToString(),out int seconds);
+        if(seconds is not (3 or 57 or 297 or 897))return;
+        if(paused){BenchmarkStatus.Text="Riprendi il monitoraggio prima del test.";return;}
+        if(seconds>3&&latest?.CpuTemp==null&&MessageBox.Show(this,"Temperatura CPU non disponibile. Continua solo se Ryzen Master o altro monitor termico è aperto e puoi interrompere il test a 90°C. Confermi?","Controllo temperatura esterno",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        string warn="Test CPU per "+(seconds+3)+" secondi. Salva il lavoro. Interrompi a 90°C o in caso di anomalie. MonitorX interrompe a 90°C solo se il sensore è disponibile; altrimenti controlla Ryzen Master manualmente. Il test non certifica la stabilità.";
+        if(MessageBox.Show(this,warn,"Benchmark",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);benchmarkCancel=cts;
+        benchmarkPeakTemp=null;benchmarkPeakClock=null;benchmarkThermalStop=false;
+        BenchmarkButton.IsEnabled=false;CancelBenchmarkButton.IsEnabled=true;BenchmarkDuration.IsEnabled=false;BenchmarkProgress.Visibility=Visibility.Visible;BenchmarkStatus.Text="Test in corso…";
         try {
-            benchmark=await Task.Run(()=>Maintenance.Benchmark(stop.Token),stop.Token);
-            BenchmarkStatus.Text=$"Un thread: {benchmark.SingleMiBs:N1} MiB/s · {benchmark.Threads} thread: {benchmark.MultiMiBs:N1} MiB/s";
-        } catch(Exception ex) { BenchmarkStatus.Text=ex.Message; }
-        finally { BenchmarkButton.IsEnabled=true; }
+            var plan=await Task.Run(BenchmarkHistory.Plan,cts.Token);
+            var result=await Task.Run(()=>Maintenance.Benchmark(cts.Token,seconds,plan),cts.Token);
+            benchmark=result with{PeakCpuTemp=benchmarkPeakTemp,PeakCpuClock=benchmarkPeakClock};
+            benchmarkHistory=BenchmarkHistory.Add(benchmark);BenchmarkGrid.ItemsSource=benchmarkHistory;BenchmarkTimeline.ItemsSource=benchmark.Timeline;
+            var prior=benchmarkHistory.Skip(1).FirstOrDefault(b=>b.TestVersion==benchmark.TestVersion&&b.MultiSeconds==benchmark.MultiSeconds&&b.Threads==benchmark.Threads&&b.MultiMiBs>0&&b.SingleMiBs>0);
+            BenchmarkStatus.Text=$"Un thread: {benchmark.SingleMiBs:N1} MiB/s · {benchmark.Threads} thread: {benchmark.MultiMiBs:N1} MiB/s · {plan}"+(prior==null?"":$" · vs test precedente ({prior.PowerPlan}): single {(100*(benchmark.SingleMiBs/prior.SingleMiBs-1)):+0.00;-0.00;0.00}% · multi {(100*(benchmark.MultiMiBs/prior.MultiMiBs-1)):+0.00;-0.00;0.00}%");
+        }catch(OperationCanceledException){BenchmarkStatus.Text=benchmarkThermalStop?"Interrotto: temperatura CPU ≥ 90°C.":"Test interrotto.";}
+        catch(Exception ex){BenchmarkStatus.Text="Benchmark/storico: "+ex.Message;}
+        finally {benchmarkCancel=null;BenchmarkButton.IsEnabled=true;CancelBenchmarkButton.IsEnabled=false;BenchmarkDuration.IsEnabled=true;BenchmarkProgress.Visibility=Visibility.Collapsed;}
     }
+    private void CancelBenchmark(object sender,RoutedEventArgs e)=>benchmarkCancel?.Cancel();
+    private sealed class SensorAccum {
+        public SensorReading Last;public double Min,Max,Sum;public int N;
+        public SensorAccum(SensorReading s){Last=s;Min=Max=Sum=s.Value;N=1;}
+        public void Add(SensorReading s){Last=s;Min=Math.Min(Min,s.Value);Max=Math.Max(Max,s.Value);Sum+=s.Value;N++;}
+    }
+    private readonly Dictionary<string,SensorAccum> sensorStats=new();
+    private HashSet<string> currentSensors=new();
+    private Snapshot? latest;
+    private void AccumulateSensors(Snapshot snapshot){
+        latest=snapshot;currentSensors=new();
+        foreach(var s in snapshot.Sensors){
+            var id=s.Id??s.Device+"|"+s.Category+"|"+s.Type+"|"+s.Name;
+            if(!currentSensors.Add(id))continue;
+            if(sensorStats.TryGetValue(id,out var a))a.Add(s);else if(sensorStats.Count<1500)sensorStats[id]=new(s);
+        }
+    }
+    private static string SensorUnit(string type)=>type switch{"Temperature"=>"°C","Clock"=>"MHz","Power"=>"W","Voltage"=>"V","Fan"=>"RPM","Load" or "Level" or "Control"=>"%","Data"=>"GB","SmallData"=>"MB","Throughput"=>"B/s",_=>type};
+    private List<SensorSummary> SensorRows()=>sensorStats.Where(x=>currentSensors.Contains(x.Key)).Select(x=>{var a=x.Value;return new SensorSummary(a.Last.Device,a.Last.Category,a.Last.Type,a.Last.Name,SensorUnit(a.Last.Type),a.Last.Value,a.Min,a.Sum/a.N,a.Max,a.N,x.Key);}).OrderBy(x=>x.Device).ThenBy(x=>x.Type).ThenBy(x=>x.Name).ToList();
+    private void SensorSearchChanged(object sender,TextChangedEventArgs e)=>ShowSensors();
+    private void SensorFilterChanged(object sender,SelectionChangedEventArgs e)=>ShowSensors();
+    private void ResetSensors(object sender,RoutedEventArgs e){sensorStats.Clear();if(latest!=null)AccumulateSensors(latest);ShowSensors();}
+    private void ShowSensors(){
+        if(SensorGrid==null||SensorCategory==null||SensorSearch==null||SensorSummaryText==null)return;
+        string category=(SensorCategory.SelectedItem as ComboBoxItem)?.Content?.ToString()??"Principali";string search=SensorSearch.Text.Trim();
+        var rows=SensorRows();
+        var filtered=rows.Where(r=>category switch{
+            "CPU"=>r.Category=="Cpu","GPU"=>r.Category.StartsWith("Gpu"),"RAM"=>r.Category=="Memory","Dischi"=>r.Category=="Storage","Ventole"=>r.Type=="Fan","Tutti"=>true,
+            _=>r.Type=="Temperature"&&!r.Name.Contains("Warning",StringComparison.OrdinalIgnoreCase)&&!r.Name.Contains("Critical",StringComparison.OrdinalIgnoreCase)||r.Type=="Power"||r.Type=="Fan"||r.Name is "CPU Total" or "GPU Core" or "GPU Memory" or "Memory" or "Life"
+        }).Where(r=>r.Name.Contains(search,StringComparison.OrdinalIgnoreCase)||r.Device.Contains(search,StringComparison.OrdinalIgnoreCase)).ToList();
+        SensorGrid.ItemsSource=filtered;SensorSummaryText.Text=$"{filtered.Count} di {rows.Count} sensori · CPU temperatura {Temp(latest?.CpuTemp)} · frequenza {(latest?.CpuClockMhz is double clock?$"{clock:N0} MHz":"N/D")}. Statistiche dei campioni validi di sessione, non picchi assoluti.";
+    }
+    private ResidueResult? residues;
+    private DuplicateResult? duplicates;
+    private CancellationTokenSource? residueCancel,duplicateCancel;
+    private async void ScanResidues(object sender,RoutedEventArgs e){
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);residueCancel=cts;ResidueButton.IsEnabled=false;CancelResidueButton.IsEnabled=true;ResidueStatus.Text="Analisi in sola lettura…";
+        try{residues=await Task.Run(()=>ResidueAudit.Scan(cts.Token),cts.Token);ResidueGrid.ItemsSource=residues.Candidates;ResidueStatus.Text=$"{residues.Candidates.Count} indizi · {residues.Visited} elementi esaminati"+(residues.Limited?" · risultati parziali":"")+(residues.Warnings.Count>0?"\n"+string.Join("\n",residues.Warnings.Take(6)):"")+"\nNon eliminare in base al solo elenco.";}
+        catch(OperationCanceledException){ResidueStatus.Text="Analisi interrotta.";}catch(Exception ex){ResidueStatus.Text=ex.Message;}
+        finally{residueCancel=null;ResidueButton.IsEnabled=true;CancelResidueButton.IsEnabled=false;}
+    }
+    private void CancelResidues(object sender,RoutedEventArgs e)=>residueCancel?.Cancel();
+    private void ResidueSelected(object sender,SelectionChangedEventArgs e){if(ResidueDetail!=null&&ResidueGrid.SelectedItem is ResidueReading r)ResidueDetail.Text=r.Path+"\n"+r.Reason;}
+    private async void ScanDuplicates(object sender,RoutedEventArgs e){
+        var dialog=new OpenFolderDialog{Title="Scegli cartella da confrontare"};if(dialog.ShowDialog()!=true)return;
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);duplicateCancel=cts;DuplicateButton.IsEnabled=false;CancelDuplicateButton.IsEnabled=true;DuplicateStatus.Text="Confronto file in corso…";
+        try{duplicates=await Task.Run(()=>ResidueAudit.Duplicates(dialog.FolderName,cts.Token),cts.Token);DuplicateGrid.ItemsSource=duplicates.Files;DuplicateStatus.Text=$"{duplicates.Files.Count} file in gruppi con hash identico · {duplicates.Visited} elementi · {duplicates.Skipped} saltati"+(duplicates.Limited?" · risultati parziali":"")+". Nessuna eliminazione.";}
+        catch(OperationCanceledException){DuplicateStatus.Text="Confronto interrotto.";}catch(Exception ex){DuplicateStatus.Text=ex.Message;}
+        finally{duplicateCancel=null;DuplicateButton.IsEnabled=true;CancelDuplicateButton.IsEnabled=false;}
+    }
+    private void CancelDuplicates(object sender,RoutedEventArgs e)=>duplicateCancel?.Cancel();
     private async void CheckUpdates(object sender,RoutedEventArgs e)=>await CheckUpdateCore();
     private async Task CheckUpdateCore() {
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Verifica in corso…";
@@ -226,7 +298,7 @@ public partial class MainWindow : Window
         finally { CheckUpdateButton.IsEnabled=true; }
     }
     private async void InstallUpdate(object sender,RoutedEventArgs e) {
-        if(release==null || elevated) return;
+        if(release==null || elevated || benchmarkCancel!=null) return;
         if(MessageBox.Show(this,"La nuova versione verrà scaricata, verificata e avviata. La sessione corrente non salvata verrà chiusa; esporta prima il report se necessario. Continuare?","Aggiornamento",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
         try {

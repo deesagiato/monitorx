@@ -31,19 +31,21 @@ public static class Maintenance
         }
         return new(root,empty,visited,skipped,limited);
     }
-    public static CpuBenchmark Benchmark(CancellationToken cancel)
+    public static CpuBenchmark Benchmark(CancellationToken cancel,int multiSeconds=3,string powerPlan="N/D")
     {
-        double Measure(int workers) {
-            var watch=Stopwatch.StartNew(); long total=0;
+        var timeline=new List<BenchmarkPoint>();
+        double Measure(int workers,int seconds,string phase) {
+            var watch=Stopwatch.StartNew(); long total=0;var bins=new long[seconds+1];
             Parallel.For(0,workers,new ParallelOptions{MaxDegreeOfParallelism=workers,CancellationToken=cancel}, i=>{
-                var input=new byte[65536]; var output=new byte[32]; input[0]=(byte)i; long bytes=0;
-                while(watch.Elapsed.TotalSeconds<3) { cancel.ThrowIfCancellationRequested(); SHA256.HashData(input,output); input[0]=output[0]; bytes+=input.Length; }
-                Interlocked.Add(ref total,bytes);
+                var input=new byte[65536]; var output=new byte[32]; input[0]=(byte)i; long bytes=0;var local=new long[seconds+1];
+                while(watch.Elapsed.TotalSeconds<seconds) { cancel.ThrowIfCancellationRequested(); SHA256.HashData(input,output); input[0]=output[0]; bytes+=input.Length;local[Math.Min(seconds,(int)watch.Elapsed.TotalSeconds)]+=input.Length; }
+                Interlocked.Add(ref total,bytes);for(int j=0;j<local.Length;j++)Interlocked.Add(ref bins[j],local[j]);
             });
+            for(int j=0;j<seconds;j++)timeline.Add(new(j+1,Math.Round(bins[j]/1048576d,1),phase));
             return Math.Round(total/1048576d/watch.Elapsed.TotalSeconds,1);
         }
         var threads=Environment.ProcessorCount;
-        return new(DateTimeOffset.Now,threads,Measure(1),Measure(threads));
+        var single=Measure(1,3,"Single");var multi=Measure(threads,multiSeconds,"Multi");return new(DateTimeOffset.Now,threads,single,multi,3,multiSeconds,powerPlan,"sha256-2",Timeline:timeline);
     }
 
     public static SpaceScan AnalyzeSpace(string root,CancellationToken cancel)
