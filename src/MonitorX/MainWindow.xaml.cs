@@ -195,7 +195,7 @@ public partial class MainWindow : Window
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
         try {
             var exe=await Updater.Install(release,stop.Token);
-            var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe){UseShellExecute=true,WorkingDirectory=Path.GetDirectoryName(exe)!});
+            var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe){UseShellExecute=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!});
             if(p==null) throw new InvalidOperationException("Avvio non riuscito.");
             p.Dispose(); Application.Current.Shutdown();
         } catch(Exception ex) { UpdateStatus.Text="Aggiornamento non riuscito: "+ex.Message; CheckUpdateButton.IsEnabled=true; InstallUpdateButton.IsEnabled=true; }
