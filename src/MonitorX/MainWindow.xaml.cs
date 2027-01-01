@@ -24,7 +24,7 @@ public partial class MainWindow : Window
     private bool closed;
     private int count;
     private DateTimeOffset sessionStart = DateTimeOffset.Now;
-    public MainWindow() => InitializeComponent();
+    public MainWindow() { InitializeComponent(); Closing += (_,e)=>{if(driverTransferBusy){e.Cancel=true;MessageBox.Show(this,"Attendi il completamento dell'operazione Windows Update prima di chiudere MonitorX.");}}; }
     private async void OnLoaded(object sender, RoutedEventArgs e) {
         using var identity = WindowsIdentity.GetCurrent();
         elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
@@ -39,7 +39,7 @@ public partial class MainWindow : Window
         ModeButton.Content = lightweight ? "Leggero · 2 s" : "Dettagliato · 1 s";
     }
     private void Elevate(object sender,RoutedEventArgs e) {
-        if(elevated || relaunching) return;
+        if(elevated || relaunching || driverTransferBusy) return;
         if(MessageBox.Show(this,"MonitorX si riavvierà con privilegi amministrativi. Esporta prima il report se vuoi conservare questa sessione. Procedere?","Avvio amministratore",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         try {
             relaunching=true;
@@ -95,7 +95,7 @@ public partial class MainWindow : Window
         if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.5 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
+        Footer.Text = $"Monitoraggio locale • v0.1.6 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -180,7 +180,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.5", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Drivers=driverAudit, DriverUpdates=driverUpdates, LocalDriverPackages=localDriverPackages, Benchmark=benchmark, Samples=samples };
+        var report = new { Version="0.1.6", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Drivers=driverAudit, DriverUpdates=driverUpdates, DriverTransfers=driverTransfers.ToArray(), LocalDriverPackages=localDriverPackages, Benchmark=benchmark, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
@@ -230,11 +230,14 @@ public partial class MainWindow : Window
         if(MessageBox.Show(this,"La nuova versione verrà scaricata, verificata e avviata. La sessione corrente non salvata verrà chiusa; esporta prima il report se necessario. Continuare?","Aggiornamento",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
         try {
-            var exe=await Updater.Install(release,stop.Token);
+            AppUpdateProgress.Value=0;AppUpdateProgress.IsIndeterminate=true;AppUpdateProgress.Visibility=Visibility.Visible;
+            var progress=new Progress<(double? Percent,string Status)>(p=>{AppUpdateProgress.IsIndeterminate=p.Percent==null; if(p.Percent is double percent)AppUpdateProgress.Value=percent;UpdateStatus.Text=p.Status;});
+            var exe=await Updater.Install(release,stop.Token,progress);
             var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe){UseShellExecute=true,WorkingDirectory=System.IO.Path.GetDirectoryName(exe)!});
             if(p==null) throw new InvalidOperationException("Avvio non riuscito.");
             p.Dispose(); Application.Current.Shutdown();
         } catch(Exception ex) { UpdateStatus.Text="Aggiornamento non riuscito: "+ex.Message; CheckUpdateButton.IsEnabled=true; InstallUpdateButton.IsEnabled=true; }
+        finally {AppUpdateProgress.Visibility=Visibility.Collapsed;}
     }
 
     private CancellationTokenSource? spaceCancel;
@@ -296,6 +299,52 @@ public partial class MainWindow : Window
     private DriverAuditResult? driverAudit;
     private DriverUpdateResult? driverUpdates;
     private DriverLocalPackages? localDriverPackages;
+    private readonly List<DriverTransfer> driverTransfers=new();
+    private bool driverTransferBusy;
+    private void DriverCandidateSelected(object sender,SelectionChangedEventArgs e)=>RefreshTransferButtons();
+    private void RefreshTransferButtons(){
+        if(DriverDownloadButton==null||DriverInstallButton==null||DriverUpdatesGrid==null)return;
+        var candidate=DriverUpdatesGrid.SelectedItem as DriverCandidate;
+        bool valid=elevated&&!driverTransferBusy&&DriverUpdateButton.IsEnabled&&candidate?.Revision!=null&&Guid.TryParse(candidate.UpdateId,out _);
+        DriverDownloadButton.IsEnabled=valid&&candidate?.Downloaded!=true;
+        DriverInstallButton.IsEnabled=valid&&candidate?.Downloaded==true;
+    }
+    private void OpenWindowsUpdate(object sender,RoutedEventArgs e){
+        try{using var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:windowsupdate"){UseShellExecute=true});}
+        catch(Exception ex){DriverTransferStatus.Text=ex.Message;}
+    }
+    private bool AcceptDriverLicense(string text){
+        var dialog=new Window{Owner=this,Title="Condizioni di licenza del driver",Width=720,Height=550,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var dock=new DockPanel{Margin=new Thickness(12)};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var accept=new Button{Content="Accetto",Margin=new Thickness(5),Padding=new Thickness(15,8,15,8)};
+        var reject=new Button{Content="Annulla",IsCancel=true,Margin=new Thickness(5),Padding=new Thickness(15,8,15,8)};
+        accept.Click+=(_,_)=>dialog.DialogResult=true;buttons.Children.Add(reject);buttons.Children.Add(accept);DockPanel.SetDock(buttons,Dock.Bottom);dock.Children.Add(buttons);
+        dock.Children.Add(new TextBox{Text=text,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        dialog.Content=dock;return dialog.ShowDialog()==true;
+    }
+    private async void DownloadDriver(object sender,RoutedEventArgs e)=>await TransferDriver(false);
+    private async void InstallDriver(object sender,RoutedEventArgs e)=>await TransferDriver(true);
+    private async Task TransferDriver(bool install){
+        if(!elevated||driverTransferBusy||DriverUpdatesGrid.SelectedItem is not DriverCandidate c)return;
+        if(install&&c.Downloaded!=true)return;
+        var note=install?"Installare questo solo driver? Salva il lavoro: il dispositivo potrebbe interrompersi temporaneamente. MonitorX non riavvia il PC.":"Scaricare questo solo driver nella cache di Windows Update? Il download non installa nulla.";
+        if(MessageBox.Show(this,c.Title+"\n\n"+note,install?"Installa driver":"Scarica driver",MessageBoxButton.YesNo,install?MessageBoxImage.Warning:MessageBoxImage.Question)!=MessageBoxResult.Yes)return;
+        driverTransferBusy=true;DriverUpdateButton.IsEnabled=false;RefreshTransferButtons();DriverTransferProgress.Visibility=Visibility.Visible;
+        try{
+            var result=await Task.Run(()=>DriverAudit.Transfer(c,install,license=>Dispatcher.Invoke(()=>AcceptDriverLicense(license)),status=>Dispatcher.Invoke(()=>{DriverTransferStatus.Text=status;})));
+            driverTransfers.Add(result);if(driverTransfers.Count>100)driverTransfers.RemoveAt(0);
+            DriverTransferStatus.Text=result.Status+(result.HResult is int hr?$" · HRESULT 0x{hr:X8}":"")+(result.RebootRequired?" · Riavvio richiesto.":"");
+            if(driverUpdates!=null){
+                bool installed=install&&result.Status=="Installazione riuscita.";
+                var candidates=driverUpdates.Candidates.Where(x=>!installed||x!=c).Select(x=>x==c&&result.Downloaded.HasValue?x with{Downloaded=result.Downloaded}:x).ToList();
+                driverUpdates=driverUpdates with{Candidates=candidates};DriverUpdatesGrid.ItemsSource=candidates;
+                if(!installed)DriverUpdatesGrid.SelectedItem=candidates.FirstOrDefault(x=>x.UpdateId==c.UpdateId&&x.Revision==c.Revision);
+                else DriverTransferStatus.Text+=" Ripeti Analizza driver per verificare la versione installata.";
+            }
+        }catch(Exception ex){DriverTransferStatus.Text=ex.Message;}
+        finally{driverTransferBusy=false;DriverUpdateButton.IsEnabled=true;DriverTransferProgress.Visibility=Visibility.Collapsed;RefreshTransferButtons();}
+    }
     private async void ScanDrivers(object sender,RoutedEventArgs e) {
         DriverScanButton.IsEnabled=false; ScanButton.IsEnabled=false; DriverStatus.Text="Inventario in corso…";
         try {driverAudit=await Task.Run(DriverAudit.Read);PresentDrivers();}
@@ -322,14 +371,14 @@ public partial class MainWindow : Window
     }
     private async void SearchDriverUpdates(object sender,RoutedEventArgs e) {
         if(MessageBox.Show(this,"Cercare aggiornamenti driver applicabili tramite Windows Update? Richiede Internet e può durare alcuni minuti. Non installa nulla.","Ricerca driver",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-        DriverUpdateButton.IsEnabled=false;DriverUpdateStatus.Text="Windows Update: ricerca in corso…";
+        DriverUpdateButton.IsEnabled=false;RefreshTransferButtons();DriverUpdateStatus.Text="Windows Update: ricerca in corso…";
         try {
             driverUpdates=await Task.Run(DriverAudit.SearchUpdates);
             DriverUpdatesGrid.ItemsSource=driverUpdates.Candidates;
             DriverUpdateStatus.Text=driverUpdates.Status+" · I driver OEM possono essere più recenti o più adatti; non è una valutazione di stabilità.";
             PresentSelectedDriver();
         }catch(Exception ex){DriverUpdateStatus.Text=ex.Message;}
-        finally{DriverUpdateButton.IsEnabled=true;}
+        finally{DriverUpdateButton.IsEnabled=true;RefreshTransferButtons();}
     }
     private async void InspectLocalDrivers(object sender,RoutedEventArgs e) {
         if(DriversGrid.SelectedItem is not DriverReading d){LocalDriverText.Text="Seleziona un dispositivo.";return;}

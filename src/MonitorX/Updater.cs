@@ -11,7 +11,7 @@ namespace MonitorX;
 public record ReleaseInfo(Version Version, Uri Archive, Uri Checksum);
 public static class Updater
 {
-    public static readonly Version Current = new(0,1,5);
+    public static readonly Version Current = new(0,1,6);
     private const string Repo="deesagiato/monitorx";
     private static readonly HttpClient Http=new(){Timeout=TimeSpan.FromMinutes(5)};
     static Updater() { Http.DefaultRequestHeaders.UserAgent.ParseAdd("MonitorX/"+Current); }
@@ -34,7 +34,7 @@ public static class Updater
         var zip=Get("MonitorX-win-x64.zip"); var hash=Get("MonitorX-win-x64.zip.sha256");
         return zip!=null && hash!=null ? new(version,zip,hash) : throw new InvalidDataException("Release senza archivio o checksum verificabile.");
     }
-    public static async Task<string> Install(ReleaseInfo release,CancellationToken token)
+    public static async Task<string> Install(ReleaseInfo release,CancellationToken token,IProgress<(double? Percent,string Status)>? progress=null)
     {
         using(var user=WindowsIdentity.GetCurrent())
             if(new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator)) throw new InvalidOperationException("Riavvia MonitorX senza privilegi amministrativi prima dell'aggiornamento.");
@@ -45,6 +45,7 @@ public static class Updater
         Directory.CreateDirectory(stage);
         var archive=Path.Combine(stage,"package.zip"); var payload=Path.Combine(stage,"app");
         try {
+            progress?.Report((null,"Verifica del checksum atteso…"));
             var checksum=(await Http.GetStringAsync(release.Checksum,token)).Trim();
             if(checksum.Length!=64 || !checksum.All(Uri.IsHexDigit)) throw new InvalidDataException("Checksum non valido.");
             using(var response=await Http.GetAsync(release.Archive,HttpCompletionOption.ResponseHeadersRead,token)) {
@@ -52,13 +53,15 @@ public static class Updater
                 if(response.Content.Headers.ContentLength>512*1024*1024) throw new InvalidDataException("Archivio troppo grande.");
                 using var input=await response.Content.ReadAsStreamAsync(token);
                 using var output=File.Create(archive);
-                byte[] buffer=new byte[65536]; long n=0; int read;
-                while((read=await input.ReadAsync(buffer,token))>0) { n+=read; if(n>512L*1024*1024) throw new InvalidDataException("Archivio troppo grande."); await output.WriteAsync(buffer.AsMemory(0,read),token); }
+                byte[] buffer=new byte[65536]; long n=0; int read; long? length=response.Content.Headers.ContentLength; var ticker=Stopwatch.StartNew();
+                while((read=await input.ReadAsync(buffer,token))>0) { n+=read; if(n>512L*1024*1024) throw new InvalidDataException("Archivio troppo grande."); await output.WriteAsync(buffer.AsMemory(0,read),token); if(ticker.ElapsedMilliseconds>=200){ticker.Restart();double? percent=length>0?Math.Min(100,100d*n/length.Value):null;progress?.Report((percent,$"Download: {n/1048576d:0.0} MiB"+(length>0?$" / {length.Value/1048576d:0.0} MiB":"")));} }
             }
+            progress?.Report((null,"Verifica SHA-256 del pacchetto…"));
             using(var file=File.OpenRead(archive)) {
                 var computed=Convert.ToHexString(await SHA256.HashDataAsync(file,token));
                 if(!computed.Equals(checksum,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Checksum non corrispondente.");
             }
+            progress?.Report((null,"Estrazione e installazione di MonitorX…"));
             await Task.Run(()=>{
                 Directory.CreateDirectory(payload);
                 using var zip=ZipFile.OpenRead(archive);

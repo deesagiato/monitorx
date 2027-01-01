@@ -106,7 +106,10 @@ public static class DriverAudit
                     string title=Get(()=>u.Title),provider=Get(()=>u.DriverProvider),model=Get(()=>u.DriverModel),id=Get(()=>u.DriverHardwareID);
                     string date="N/D";try{if(u.DriverVerDate is DateTime dt)date=dt.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);}catch{}
                     string updateId="N/D"; try{identity=u.Identity;dynamic ident=identity!;updateId=Get(()=>ident.UpdateID);}catch{}
-                    candidates.Add(new(title,provider,model,id,date,updateId));
+                    int? revision=null; bool? downloaded=null;
+                    try{dynamic ident=identity!;revision=(int)ident.RevisionNumber;}catch{}
+                    try{downloaded=(bool)u.IsDownloaded;}catch{}
+                    candidates.Add(new(title,provider,model,id,date,updateId,revision,downloaded));
                 } finally {Release(identity);Release(update);}
             }
             string status=code==2?"Ricerca riuscita":$"Risultato Windows Update {code} (potenzialmente parziale)";
@@ -114,6 +117,68 @@ public static class DriverAudit
             return new(DateTimeOffset.Now,candidates,status+" · "+candidates.Count+" candidati");
         } catch(Exception ex) {return new(DateTimeOffset.Now,candidates,"Ricerca non completata: "+ex.Message);}
         finally {Release(collection);Release(result);Release(searcher);Release(session);}
+    }
+    // Only the exact driver revision offered by Windows Update may be acted on.
+    public static DriverTransfer Transfer(DriverCandidate candidate,bool install,Func<string,bool> consent,Action<string> progress)
+    {
+        if(!Guid.TryParse(candidate.UpdateId,out var id)||candidate.Revision is not int revision||revision<0)
+            throw new InvalidOperationException("Identità/revisione non disponibile. Ripeti la ricerca.");
+        using(var user=System.Security.Principal.WindowsIdentity.GetCurrent())
+            if(!new System.Security.Principal.WindowsPrincipal(user).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))
+                throw new InvalidOperationException("Avvia MonitorX come amministratore.");
+        object? session=null,searcher=null,result=null,collection=null,update=null,identity=null,selected=null,worker=null,outcome=null,itemOutcome=null,behavior=null;
+        string action=install?"Installazione":"Download";
+        DriverTransfer Report(string status,int? code=null,int? hr=null,bool? cached=null,bool reboot=false) =>
+            new(DateTimeOffset.Now,id.ToString(),revision,candidate.Title,action,status,code,hr,cached,reboot);
+        try {
+            object Create(string progId)=>Activator.CreateInstance(Type.GetTypeFromProgID(progId)??throw new InvalidOperationException("Windows Update non disponibile."))!;
+            progress("Verifica aggiornamento e revisione con Windows Update…");
+            session=Create("Microsoft.Update.Session");dynamic s=session;s.ClientApplicationID="MonitorX - driver";
+            searcher=s.CreateUpdateSearcher();dynamic q=searcher!;q.Online=true;
+            result=q.Search($"IsInstalled=0 and Type='Driver' and IsHidden=0 and UpdateID='{id:D}' and RevisionNumber={revision}");
+            dynamic r=result!;
+            if((int)r.ResultCode!=2)return Report("Verifica Windows Update non riuscita.",(int)r.ResultCode);
+            collection=r.Updates;dynamic rows=collection!;
+            if((int)rows.Count!=1)return Report("Aggiornamento non più disponibile o già installato. Ripeti la ricerca.");
+            update=rows.Item(0);dynamic u=update!;identity=u.Identity;dynamic ident=identity!;
+            if(!Guid.TryParse((string)ident.UpdateID,out var actual)||actual!=id||(int)ident.RevisionNumber!=revision
+                ||(int)u.Type!=2||!string.Equals((string)u.Title,candidate.Title,StringComparison.Ordinal)
+                ||!string.Equals((string)u.DriverHardwareID,candidate.HardwareId,StringComparison.OrdinalIgnoreCase))
+                return Report("Il candidato è cambiato: ripeti la ricerca.");
+            bool cached=(bool)u.IsDownloaded;
+            if(install&&!cached)return Report("Pacchetto non più in cache: scaricalo di nuovo.",cached:false);
+            if(!install&&cached)return Report("Già scaricato nella cache Windows Update.",2,0,true);
+            if(!(bool)u.EulaAccepted) {
+                string license=(string)u.EulaText;
+                if(string.IsNullOrWhiteSpace(license)||!consent(license))return Report("Licenza non accettata: nessuna operazione eseguita.",cached:cached);
+                u.AcceptEula();
+            }
+            selected=Create("Microsoft.Update.UpdateColl");dynamic list=selected;list.Add(update);
+            if(install) {
+                behavior=u.InstallationBehavior;dynamic b=behavior!;
+                if((bool)b.CanRequestUserInput)return Report("Il driver può richiedere interazione: usa Windows Update.",cached:true);
+                worker=s.CreateUpdateInstaller();dynamic i=worker!;
+                i.Updates=selected;i.AllowSourcePrompts=false;
+                if((bool)i.RebootRequiredBeforeInstallation)return Report("Windows richiede un riavvio prima di installare.",cached:true,reboot:true);
+                if((bool)i.IsBusy)return Report("Windows Update è già occupato.",cached:true);
+                progress("Installazione del driver in corso. Non spegnere il PC…");
+                outcome=i.Install();dynamic o=outcome!;
+                itemOutcome=o.GetUpdateResult(0);dynamic item=itemOutcome!;
+                int code=(int)o.ResultCode, itemCode=(int)item.ResultCode, hr=(int)item.HResult;
+                bool reboot=(bool)o.RebootRequired;
+                return Report(code==2&&itemCode==2&&hr==0?"Installazione riuscita.":"Installazione non confermata o parziale.",itemCode,hr,null,reboot);
+            } else {
+                worker=s.CreateUpdateDownloader();dynamic d=worker!;
+                d.Updates=selected;
+                progress("Download del driver nella cache Windows Update…");
+                outcome=d.Download();dynamic o=outcome!;
+                itemOutcome=o.GetUpdateResult(0);dynamic item=itemOutcome!;
+                int code=(int)o.ResultCode,itemCode=(int)item.ResultCode,hr=(int)item.HResult;
+                cached=(bool)u.IsDownloaded;
+                return Report(code==2&&itemCode==2&&hr==0&&cached?"Download completato.":"Download non confermato o parziale.",itemCode,hr,cached);
+            }
+        } catch(Exception ex){return Report(action+" non riuscito: "+ex.Message,hr:ex.HResult);}
+        finally{Release(itemOutcome);Release(outcome);Release(worker);Release(selected);Release(behavior);Release(identity);Release(update);Release(collection);Release(result);Release(searcher);Release(session);}
     }
     public static async Task<DriverLocalPackages> LocalPackages(DriverReading driver,CancellationToken cancel)
     {

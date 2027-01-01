@@ -57,3 +57,7 @@ Inventario servizi su richiesta, ricerca per nome/percorso, correlazioni indicat
 
 ## v0.1.5
 Scheda Driver: inventario PnP, versione/data/INF/firma/stato e codici problema; cronologia locale delle modifiche rilevate (non data di installazione effettiva). Ricerca online Windows Update su richiesta via WUA, candidati associati tramite ID hardware quando esposti. PnPUtil enum-devices /drivers per pacchetti compatibili locali del dispositivo selezionato. Eventi hardware/driver recenti e link ufficiali produttori. Non installa, disinstalla o esegue rollback dei driver; disponibilità o data non sono prova di stabilità. Report include ID dispositivo e dettagli eventi, da condividere solo dopo verifica.
+
+
+## v0.1.6
+Download dei driver selezionati direttamente tramite Windows Update Agent, in cache Windows; installazione separata e opzionale, solo come amministratore e previa conferma (eventuale licenza mostrata prima dell'accettazione). Verifica ID, revisione e applicabilità prima di agire; niente riavvio automatico, niente installazione automatica da parte di MonitorX. Windows Update mantiene il proprio comportamento indipendente. Operazione in background, segnalazione esito/HRESULT e riavvio, log sessione nel report. Non scarica direttamente dai siti OEM e non decide quale driver sia più stabile. Aggiornamento MonitorX da GitHub: pulsante esplicito, progresso download quando noto, verifica checksum e installazione in modalità standard.
