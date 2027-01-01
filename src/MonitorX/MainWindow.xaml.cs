@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private int count;
     private DateTimeOffset sessionStart = DateTimeOffset.Now;
     public MainWindow() => InitializeComponent();
-    private void OnLoaded(object sender, RoutedEventArgs e) => _ = Task.Run(MonitorLoop);
+    private async void OnLoaded(object sender, RoutedEventArgs e) { _ = Task.Run(MonitorLoop); await CheckUpdateCore(); }
     private void OnClosed(object? sender, EventArgs e) { closed = true; stop.Cancel(); }
 
     private async Task MonitorLoop()
@@ -61,7 +61,7 @@ public partial class MainWindow : Window
         ProcessGrid.ItemsSource = s.Processes;
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.1 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
+        Footer.Text = $"Monitoraggio locale • v0.1.2 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -125,6 +125,7 @@ public partial class MainWindow : Window
             VolumeGrid.ItemsSource = diagnostics.Volumes;
             EventGrid.ItemsSource = diagnostics.Events;
             StartupGrid.ItemsSource = diagnostics.Startup;
+            HardwareGrid.ItemsSource = diagnostics.Hardware; StorageGrid.ItemsSource = diagnostics.Storage; BootGrid.ItemsSource = diagnostics.Boot; ProgramsGrid.ItemsSource = diagnostics.Programs;
             ScanStatus.Text = $"Analisi completata · {diagnostics.Events.Count} eventi · {diagnostics.Warnings.Count} limitazioni" +
                 (diagnostics.Warnings.Count > 0 ? "\n" + string.Join("\n", diagnostics.Warnings) : "");
         } catch (Exception ex) { ScanStatus.Text = "Analisi non riuscita: " + ex.Message; }
@@ -144,10 +145,59 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.1", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, Samples=samples };
+        var report = new { Version="0.1.2", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, Benchmark=benchmark, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
         } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Esportazione non riuscita"); }
+    }
+
+    private CancellationTokenSource? folderCancel;
+    private FolderScan? folderScan;
+    private CpuBenchmark? benchmark;
+    private ReleaseInfo? release;
+    private async void ScanFolders(object sender, RoutedEventArgs e) {
+        var dialog=new OpenFolderDialog { Title="Seleziona cartella da analizzare" };
+        if(dialog.ShowDialog()!=true) return;
+        FolderButton.IsEnabled=false; CancelFolderButton.IsEnabled=true; FolderStatus.Text="Analisi in corso…";
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token); folderCancel=cts;
+        try {
+            folderScan=await Task.Run(()=>Maintenance.Scan(dialog.FolderName,cts.Token),cts.Token);
+            FolderGrid.ItemsSource=folderScan.Empty;
+            FolderStatus.Text=$"{folderScan.Empty.Count} cartelle vuote · {folderScan.Visited} esaminate · {folderScan.Skipped} saltate" + (folderScan.Limited?" · scansione limitata":"");
+        } catch(OperationCanceledException) { FolderStatus.Text="Scansione interrotta."; }
+        catch(Exception ex) { FolderStatus.Text=ex.Message; }
+        finally { folderCancel=null; FolderButton.IsEnabled=true; CancelFolderButton.IsEnabled=false; }
+    }
+    private void CancelFolders(object sender,RoutedEventArgs e)=>folderCancel?.Cancel();
+    private async void RunBenchmark(object sender,RoutedEventArgs e) {
+        if(MessageBox.Show(this,"Il test usa intensamente la CPU per circa sei secondi. Procedere?","Benchmark",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+        BenchmarkButton.IsEnabled=false; BenchmarkStatus.Text="Test in corso…";
+        try {
+            benchmark=await Task.Run(()=>Maintenance.Benchmark(stop.Token),stop.Token);
+            BenchmarkStatus.Text=$"Un thread: {benchmark.SingleMiBs:N1} MiB/s · {benchmark.Threads} thread: {benchmark.MultiMiBs:N1} MiB/s";
+        } catch(Exception ex) { BenchmarkStatus.Text=ex.Message; }
+        finally { BenchmarkButton.IsEnabled=true; }
+    }
+    private async void CheckUpdates(object sender,RoutedEventArgs e)=>await CheckUpdateCore();
+    private async Task CheckUpdateCore() {
+        CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Verifica in corso…";
+        try {
+            release=await Updater.Check(stop.Token);
+            UpdateStatus.Text=release==null?"Nessuna release più recente accessibile.":$"Disponibile v{release.Version}.";
+            InstallUpdateButton.IsEnabled=release!=null;
+        } catch(Exception ex) { UpdateStatus.Text="Controllo non riuscito: "+ex.Message; }
+        finally { CheckUpdateButton.IsEnabled=true; }
+    }
+    private async void InstallUpdate(object sender,RoutedEventArgs e) {
+        if(release==null) return;
+        if(MessageBox.Show(this,"La nuova versione verrà scaricata, verificata e avviata. La sessione corrente non salvata verrà chiusa; esporta prima il report se necessario. Continuare?","Aggiornamento",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+        CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
+        try {
+            var exe=await Updater.Install(release,stop.Token);
+            var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe){UseShellExecute=true,WorkingDirectory=Path.GetDirectoryName(exe)!});
+            if(p==null) throw new InvalidOperationException("Avvio non riuscito.");
+            p.Dispose(); Application.Current.Shutdown();
+        } catch(Exception ex) { UpdateStatus.Text="Aggiornamento non riuscito: "+ex.Message; CheckUpdateButton.IsEnabled=true; InstallUpdateButton.IsEnabled=true; }
     }
 }

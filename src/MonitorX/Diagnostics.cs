@@ -38,7 +38,11 @@ public static class Diagnostics
                     using var root = RegistryKey.OpenBaseKey(hive, view);
                     using var key = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
                     if (key == null) continue;
-                    foreach (var name in key.GetValueNames()) startup.Add(new(name, $"{hive} / {view} / Run"));
+                    foreach (var name in key.GetValueNames()) {
+                        using var approved = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\" + (view == RegistryView.Registry32 && hive == RegistryHive.LocalMachine ? "Run32" : "Run"));
+                        var status = approved?.GetValue(name) is byte[] data && data.Length > 0 ? data[0] switch { 2 => "Abilitato", 3 => "Disabilitato", _ => "N/D" } : "N/D";
+                        startup.Add(new(name, $"{hive} / {view} / Run", status));
+                    }
                 } catch (Exception ex) { warnings.Add("Avvio: " + ex.Message); }
         foreach (var folder in new[] { Environment.SpecialFolder.Startup, Environment.SpecialFolder.CommonStartup }) {
             try {
@@ -47,6 +51,7 @@ public static class Diagnostics
                     if (!Path.GetFileName(file).Equals("desktop.ini", StringComparison.OrdinalIgnoreCase)) startup.Add(new(Path.GetFileName(file), folder.ToString()));
             } catch (Exception ex) { warnings.Add("Cartella avvio: " + ex.Message); }
         }
-        return new(volumes, events.OrderByDescending(x => x.Time).ToList(), startup.Distinct().OrderBy(x => x.Name).ToList(), warnings);
+        var (hardware, storage, boot, programs) = AdvancedDiagnostics.Run(warnings);
+        return new(volumes, events.OrderByDescending(x => x.Time).ToList(), startup.Distinct().OrderBy(x => x.Name).ToList(), warnings, hardware, storage, boot, programs);
     }
 }

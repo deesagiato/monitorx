@@ -8,7 +8,7 @@
         <Button Click="Export" Background="#286F70">Esporta report</Button>
       </StackPanel>
     </Grid>
-    <TextBlock DockPanel.Dock="Bottom" x:Name="Footer" Foreground="{StaticResource Muted}" Text="Monitoraggio locale • v0.1.1" Margin="0,15,0,0"/>
+    <TextBlock DockPanel.Dock="Bottom" x:Name="Footer" Foreground="{StaticResource Muted}" Text="Monitoraggio locale • v0.1.2" Margin="0,15,0,0"/>
     <TabControl Background="#10141C" BorderThickness="0" Padding="0,14,0,0">
       <TabItem Header="Panoramica">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -58,11 +58,28 @@
             <TextBlock FontSize="17" Text="Errori e criticità di oggi" Margin="0,16,0,8"/>
             <DataGrid x:Name="EventGrid" Height="200" SelectionChanged="EventSelected"><DataGrid.Columns><DataGridTextColumn Header="Ora" Binding="{Binding Time, StringFormat=HH:mm:ss}" Width="100"/><DataGridTextColumn Header="Registro" Binding="{Binding Log}" Width="100"/><DataGridTextColumn Header="Origine" Binding="{Binding Source}" Width="*"/><DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80"/></DataGrid.Columns></DataGrid>
             <TextBox x:Name="EventDetail" Text="Seleziona un evento per leggerne la descrizione." TextWrapping="Wrap" IsReadOnly="True" Background="#171D27" Foreground="#EDF2F9" BorderThickness="0" Height="120" Padding="10" VerticalScrollBarVisibility="Auto" Margin="0,5,0,0"/>
-            <TextBlock FontSize="17" Text="Voci di avvio rilevate (stato non verificato)" Margin="0,16,0,8"/>
-            <DataGrid x:Name="StartupGrid" Height="220"><DataGrid.Columns><DataGridTextColumn Header="Nome" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Posizione" Binding="{Binding Location}" Width="2*"/></DataGrid.Columns></DataGrid>
+            <TextBlock FontSize="17" Text="Voci di avvio rilevate (stato se esposto)" Margin="0,16,0,8"/>
+            <DataGrid x:Name="StartupGrid" Height="220"><DataGrid.Columns><DataGridTextColumn Header="Nome" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Posizione" Binding="{Binding Location}" Width="2*"/><DataGridTextColumn Header="Stato" Binding="{Binding Status}" Width="120"/></DataGrid.Columns></DataGrid>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
-    </TabControl>
+    <TabItem Header="Hardware"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+<TextBlock Text="Esegui Analizza sistema nella scheda Diagnostica per aggiornare questi dati." TextWrapping="Wrap" Margin="0,0,0,12"/>
+<TextBlock Text="Configurazione hardware e firmware" FontSize="17" Margin="0,8"/><DataGrid x:Name="HardwareGrid" Height="250"><DataGrid.Columns><DataGridTextColumn Header="Categoria" Binding="{Binding Group}" Width="2*"/><DataGridTextColumn Header="Parametro" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Valore" Binding="{Binding Value}" Width="3*"/></DataGrid.Columns></DataGrid>
+<TextBlock Text="Salute dischi · dati Windows, non tutti gli attributi SMART" FontSize="17" Margin="0,12,0,8"/><DataGrid x:Name="StorageGrid" Height="250"><DataGrid.Columns><DataGridTextColumn Header="Categoria" Binding="{Binding Group}" Width="2*"/><DataGridTextColumn Header="Parametro" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Valore" Binding="{Binding Value}" Width="3*"/></DataGrid.Columns></DataGrid>
+<TextBlock Text="HealthStatus: 0 sano, 1 avviso, 2 non sano; altri valori o N/D non confermano la salute. I contatori dipendono dal driver." TextWrapping="Wrap" Margin="0,8"/>
+</StackPanel></ScrollViewer></TabItem>
+<TabItem Header="Avvio"><DockPanel><StackPanel DockPanel.Dock="Top"><TextBlock Text="Cronologia avvii Windows (evento 100)" FontSize="19"/><TextBlock Text="Tempi in ms; non equivalgono alla durata BIOS di Gestione attività. Aggiorna dalla scheda Diagnostica." TextWrapping="Wrap" Margin="0,8"/></StackPanel>
+<DataGrid x:Name="BootGrid"><DataGrid.Columns><DataGridTextColumn Header="Data" Binding="{Binding Time}" Width="2*"/><DataGridTextColumn Header="Totale ms" Binding="{Binding TotalMs, TargetNullValue=N/D}" Width="*"/><DataGridTextColumn Header="Percorso principale ms" Binding="{Binding MainMs, TargetNullValue=N/D}" Width="*"/><DataGridTextColumn Header="Dopo accesso ms" Binding="{Binding PostMs, TargetNullValue=N/D}" Width="*"/></DataGrid.Columns></DataGrid></DockPanel></TabItem>
+<TabItem Header="Manutenzione"><ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+<TextBlock Text="Programmi rilevati dal registro (inventario non esaustivo)" FontSize="17" Margin="0,8"/><DataGrid x:Name="ProgramsGrid" Height="250"><DataGrid.Columns><DataGridTextColumn Header="Categoria" Binding="{Binding Group}" Width="2*"/><DataGridTextColumn Header="Parametro" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Valore" Binding="{Binding Value}" Width="3*"/></DataGrid.Columns></DataGrid>
+<TextBlock Text="Cartelle vuote · sola lettura" FontSize="17" Margin="0,12,0,6"/>
+<StackPanel Orientation="Horizontal"><Button x:Name="FolderButton" Click="ScanFolders">Scegli cartella e analizza</Button><Button x:Name="CancelFolderButton" Click="CancelFolders" IsEnabled="False">Interrompi</Button></StackPanel>
+<TextBlock x:Name="FolderStatus" Text="Non elimina nulla. Una cartella vuota può essere necessaria a un'app." TextWrapping="Wrap" Margin="0,8"/>
+<ListBox x:Name="FolderGrid" Height="230" Background="#171D27" Foreground="#EDF2F9"/>
+</StackPanel></ScrollViewer></TabItem>
+<TabItem Header="Benchmark"><StackPanel><TextBlock Text="Test CPU locale SHA-256" FontSize="20"/><TextBlock Text="Carico sintetico di circa 6 secondi, un thread e tutti i thread. Non equivale a un benchmark video; confronta risultati sulla stessa versione e con programmi chiusi." TextWrapping="Wrap" Margin="0,12"/><Button x:Name="BenchmarkButton" Click="RunBenchmark" HorizontalAlignment="Left">Avvia test CPU</Button><TextBlock x:Name="BenchmarkStatus" Text="Nessun test eseguito." TextWrapping="Wrap" Margin="0,12"/></StackPanel></TabItem>
+<TabItem Header="Aggiornamenti"><StackPanel><TextBlock Text="MonitorX v0.1.2" FontSize="20"/><TextBlock Text="Controllo GitHub Releases. Le nuove versioni vengono installate in una cartella separata solo dopo conferma." TextWrapping="Wrap" Margin="0,12"/><StackPanel Orientation="Horizontal"><Button x:Name="CheckUpdateButton" Click="CheckUpdates">Controlla aggiornamenti</Button><Button x:Name="InstallUpdateButton" Click="InstallUpdate" IsEnabled="False">Installa e riavvia</Button></StackPanel><TextBlock x:Name="UpdateStatus" Text="Controllo automatico all'avvio." TextWrapping="Wrap" Margin="0,12"/></StackPanel></TabItem>
+</TabControl>
   </DockPanel>
 </Window>

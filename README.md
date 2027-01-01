@@ -40,3 +40,11 @@ L'eseguibile sarà nella cartella `src/MonitorX/bin/Release/net8.0-windows/win-x
 ## Verifica
 
 Build automatica Windows tramite GitHub Actions. Prima versione sperimentale: validare sensori e prestazioni su Windows reale prima di utilizzarla per conclusioni diagnostiche.
+
+## v0.1.2
+- Diagnostica hardware, dischi e contatori di affidabilità esposti da Windows; N/D e valori grezzi non dimostrano lo stato SMART completo.
+- Avvio: eventi 100 Windows e FwPOSTTime indicativo; non confondere i due tempi. Stato avvio da StartupApproved dove disponibile, non inventario completo di Task Manager.
+- Inventario programmi dal registro, ricerca cartelle realmente vuote su percorso selezionato, nessuna cancellazione; limiti e accessi negati segnalati.
+- Benchmark CPU SHA-256 locale, non confrontabile con Cinebench o render video.
+- Check aggiornamenti via GitHub Releases (repo pubblico o accessibile senza login); checksum SHA-256, installazione separata in LocalAppData, conferma prima di avviare. Non è una firma Authenticode. Avvia la nuova versione dal percorso indicato o dal menu Start. Nessun aggiornamento elevato.
+- I report possono contenere nomi programmi, percorsi e registri: condividere solo dopo verifica.
