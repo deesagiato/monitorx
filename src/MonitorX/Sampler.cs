@@ -7,6 +7,10 @@ namespace MonitorX;
 public sealed class Sampler : IDisposable
 {
     private Computer? hardware;
+    private readonly Process self=Process.GetCurrentProcess();
+    private double? previousSelfCpu;
+    private double previousSelfTime;
+    private int sampleNumber;
     private readonly DiskCounters disks = new();
     private Task<List<DiskReading>>? diskTask;
     private List<DiskReading> cachedDisks = new();
@@ -32,6 +36,7 @@ public sealed class Sampler : IDisposable
     public Snapshot Read(bool lightweight = true, bool minimized = false)
     {
         var watch = Stopwatch.StartNew();
+        sampleNumber++;
         var sensors = new List<SensorReading>();
         string? warning = hardwareError;
         if (hardware != null)
@@ -50,7 +55,7 @@ public sealed class Sampler : IDisposable
         diskTask ??= Task.Run(disks.Read);
         var diskRows = DateTimeOffset.Now - diskTime < TimeSpan.FromSeconds(lightweight && minimized ? 6 : 3) ? cachedDisks : new List<DiskReading>();
         var windowsDisk = diskRows.Select(x => x.ActivePercent).DefaultIfEmpty().Max();
-        var hardwareDisk = Max(sensors, s => s.Category == "Storage" && s.Type == "Load" && s.Name.Contains("Activity", StringComparison.OrdinalIgnoreCase));
+        var hardwareDisk = sampleNumber == 1 ? null : Max(sensors, s => s.Category == "Storage" && s.Type == "Load" && s.Name.Contains("Activity", StringComparison.OrdinalIgnoreCase));
         var disk = windowsDisk ?? hardwareDisk;
         var diskSource = windowsDisk.HasValue ? "Contatori Windows" : hardwareDisk.HasValue ? "Sensori hardware" : "Non disponibile";
         if (diskWarning != null) warning = string.Join(" · ", new[] { warning, diskWarning }.Where(s => !string.IsNullOrWhiteSpace(s)));
@@ -75,7 +80,13 @@ public sealed class Sampler : IDisposable
             cachedProcesses = Processes(); processesTime = DateTimeOffset.Now; lastProcessRefresh = clock.Elapsed.TotalSeconds;
         }
         var processes = cachedProcesses;
-        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning, diskRows, diskSource, clockMhz, processesTime, lightweight ? (minimized ? "LightBackground" : "Light") : "Detailed");
+        double? ownCpu=null,ownRam=null;
+        try {
+            self.Refresh(); double now=clock.Elapsed.TotalSeconds, cpuSeconds=self.TotalProcessorTime.TotalSeconds;
+            if(previousSelfCpu is double prior && now>previousSelfTime && cpuSeconds>=prior) ownCpu=Math.Round(Math.Clamp((cpuSeconds-prior)/(now-previousSelfTime)/Environment.ProcessorCount*100,0,100),2);
+            previousSelfCpu=cpuSeconds; previousSelfTime=now; ownRam=Math.Round(self.WorkingSet64/1048576d,1);
+        } catch { }
+        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning, diskRows, diskSource, clockMhz, processesTime, lightweight ? (minimized ? "LightBackground" : "Light") : "Detailed", ownCpu, ownRam);
     }
 
     private static double? Max(IEnumerable<SensorReading> readings, Func<SensorReading, bool> predicate) =>
@@ -136,5 +147,5 @@ public sealed class Sampler : IDisposable
         var m = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
         return GlobalMemoryStatusEx(ref m) && m.TotalPhys > 0 ? 100d * (m.TotalPhys - m.AvailPhys) / m.TotalPhys : null;
     }
-    public void Dispose() { try { hardware?.Close(); } catch { } }
+    public void Dispose() { try { hardware?.Close(); } catch { } self.Dispose(); }
 }

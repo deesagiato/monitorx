@@ -52,6 +52,10 @@ public static class Diagnostics
             } catch (Exception ex) { warnings.Add("Cartella avvio: " + ex.Message); }
         }
         var (hardware, storage, boot, programs) = AdvancedDiagnostics.Run(warnings);
-        return new(volumes, events.OrderByDescending(x => x.Time).ToList(), startup.Distinct().OrderBy(x => x.Name).ToList(), warnings, hardware, storage, boot, programs);
+        var services=SystemAudit.Services(events,warnings);
+        var installed=SystemAudit.Programs(warnings);
+        var bootDetails=SystemAudit.BootDetails(warnings);
+        try { storage.Add(new("TRIM","Impostazione Windows DisableDeleteNotify",SystemAudit.TrimStatus())); } catch(Exception ex) {warnings.Add("TRIM: "+ex.Message);}
+        return new(volumes, events.OrderByDescending(x => x.Time).ToList(), startup.Distinct().OrderBy(x => x.Name).ToList(), warnings, hardware, storage, boot, programs, services, installed, bootDetails);
     }
 }

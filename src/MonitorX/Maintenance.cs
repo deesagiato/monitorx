@@ -45,4 +45,41 @@ public static class Maintenance
         var threads=Environment.ProcessorCount;
         return new(DateTimeOffset.Now,threads,Measure(1),Measure(threads));
     }
+
+    public static SpaceScan AnalyzeSpace(string root,CancellationToken cancel)
+    {
+        var top=new Dictionary<string,(long Bytes,long Files)>(StringComparer.OrdinalIgnoreCase);
+        var largest=new PriorityQueue<SizeReading,long>();
+        var pending=new Stack<(string Path,string Group,int Depth)>(); pending.Push((root,root,0));
+        long files=0,bytes=0; int skipped=0,visited=0;
+        var watch=Stopwatch.StartNew(); bool limited=false;
+        while(pending.Count>0 && !limited) {
+            cancel.ThrowIfCancellationRequested();
+            var(dir,group,depth)=pending.Pop();
+            try {
+                if((File.GetAttributes(dir)&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0) {skipped++;continue;}
+                foreach(var path in Directory.EnumerateFileSystemEntries(dir)) {
+                    cancel.ThrowIfCancellationRequested();
+                    if(++visited>200000 || watch.Elapsed.TotalSeconds>45) {limited=true;break;}
+                    try {
+                        var attr=File.GetAttributes(path);
+                        if((attr&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0) {skipped++;continue;}
+                        if((attr&FileAttributes.Directory)!=0) {
+                            if(depth>=64 || pending.Count>=50000) {skipped++;continue;}
+                            pending.Push((path,depth==0?path:group,depth+1));
+                        } else {
+                            long n=new FileInfo(path).Length;
+                            files++; bytes+=n;
+                            var k=depth==0?root:group;
+                            top.TryGetValue(k,out var old); top[k]=(old.Bytes+n,old.Files+1);
+                            largest.Enqueue(new(path,n,1),n);
+                            if(largest.Count>100) largest.Dequeue();
+                        }
+                    } catch(IOException) {skipped++;} catch(UnauthorizedAccessException) {skipped++;}
+                }
+            } catch(IOException) {skipped++;} catch(UnauthorizedAccessException) {skipped++;}
+        }
+        var rows=top.Select(x=>new SizeReading(x.Key,x.Value.Bytes,x.Value.Files)).OrderByDescending(x=>x.Bytes).Take(100).ToList();
+        return new(root,rows,largest.UnorderedItems.Select(x=>x.Element).OrderByDescending(x=>x.Bytes).ToList(),files,bytes,skipped,limited);
+    }
 }

@@ -33,7 +33,27 @@ public static class AdvancedDiagnostics
         Query(hw,cim,"Win32_VideoController","GPU","Name","Name","DriverVersion");
         Query(storage,cim,"Win32_DiskDrive","Disco Windows","Index","Model","InterfaceType","Size","Status");
         Query(storage,st,"MSFT_PhysicalDisk","Disco fisico (Storage)","DeviceId","FriendlyName","MediaType","BusType","Size","HealthStatus","OperationalStatus");
-        Query(storage,st,"MSFT_StorageReliabilityCounter","Affidabilità (DeviceId)","DeviceId","Temperature","Wear","PowerOnHours","ReadErrorsTotal","WriteErrorsTotal","ReadErrorsUncorrected","WriteErrorsUncorrected");
+        try {
+            using var search=new ManagementObjectSearcher(st,"SELECT * FROM MSFT_PhysicalDisk");
+            search.Options.Timeout=TimeSpan.FromSeconds(5);
+            using var disks=search.Get();
+            foreach(ManagementObject disk in disks) using(disk) {
+                string group="Affidabilità · "+(Value(disk,"FriendlyName")??"N/D")+" (DeviceId "+(Value(disk,"DeviceId")??"N/D")+")";
+                try {
+                    using var counters=disk.GetRelated("MSFT_StorageReliabilityCounter","MSFT_PhysicalDiskToStorageReliabilityCounter",null,null,null,null,false,new System.Management.EnumerationOptions{Timeout=TimeSpan.FromSeconds(5)});
+                    int n=0;
+                    foreach(ManagementObject counter in counters) using(counter) {
+                        n++;
+                        foreach(var field in new[]{"Temperature","Wear","PowerOnHours","ReadErrorsTotal","WriteErrorsTotal","ReadErrorsUncorrected","WriteErrorsUncorrected"})
+                            storage.Add(new(group,field,Value(counter,field)??"N/D"));
+                    }
+                    if(n==0) storage.Add(new(group,"Contatori","N/D (non esposti dal driver)"));
+                } catch(Exception ex) { warnings.Add(group+": "+ex.Message); }
+            }
+        } catch(Exception ex) {warnings.Add("Contatori associati ai dischi: "+ex.Message);}
+        Query(hw,cim,"Win32_PageFileUsage","Paging","Name","AllocatedBaseSize","CurrentUsage","PeakUsage");
+        Query(hw,@"root\cimv2\power","Win32_PowerPlan","Piano energia","ElementName","ElementName","IsActive");
+        Query(storage,st,"MSFT_Partition","Partizione","DiskNumber","DiskNumber","PartitionNumber","DriveLetter","Size","IsBoot","IsSystem");
         try {
             using var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Session Manager\Power");
             var raw = k?.GetValue("FwPOSTTime");

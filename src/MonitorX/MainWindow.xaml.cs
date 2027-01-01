@@ -95,7 +95,7 @@ public partial class MainWindow : Window
         if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.3 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
+        Footer.Text = $"Monitoraggio locale • v0.1.4 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -159,7 +159,7 @@ public partial class MainWindow : Window
             VolumeGrid.ItemsSource = diagnostics.Volumes;
             EventGrid.ItemsSource = diagnostics.Events;
             StartupGrid.ItemsSource = diagnostics.Startup;
-            HardwareGrid.ItemsSource = diagnostics.Hardware; StorageGrid.ItemsSource = diagnostics.Storage; BootGrid.ItemsSource = diagnostics.Boot; ProgramsGrid.ItemsSource = diagnostics.Programs;
+            HardwareGrid.ItemsSource = diagnostics.Hardware; StorageGrid.ItemsSource = diagnostics.Storage; BootGrid.ItemsSource = diagnostics.Boot; RefreshPrograms(); RefreshServices(); BootEventsGrid.ItemsSource = diagnostics.BootDetails;
             ScanStatus.Text = $"Analisi completata · {diagnostics.Events.Count} eventi · {diagnostics.Warnings.Count} limitazioni" +
                 (diagnostics.Warnings.Count > 0 ? "\n" + string.Join("\n", diagnostics.Warnings) : "");
         } catch (Exception ex) { ScanStatus.Text = "Analisi non riuscita: " + ex.Message; }
@@ -179,7 +179,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.3", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, Benchmark=benchmark, Samples=samples };
+        var report = new { Version="0.1.4", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Benchmark=benchmark, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
@@ -235,4 +235,60 @@ public partial class MainWindow : Window
             p.Dispose(); Application.Current.Shutdown();
         } catch(Exception ex) { UpdateStatus.Text="Aggiornamento non riuscito: "+ex.Message; CheckUpdateButton.IsEnabled=true; InstallUpdateButton.IsEnabled=true; }
     }
+
+    private CancellationTokenSource? spaceCancel;
+    private SpaceScan? spaceScan;
+    private void FilterPrograms(object sender,TextChangedEventArgs e)=>RefreshPrograms();
+    private void RefreshPrograms() {
+        if(ProgramsGrid==null || ProgramFilter==null || diagnostics==null) return;
+        var q=ProgramFilter.Text.Trim();
+        ProgramsGrid.ItemsSource=diagnostics.InstalledPrograms.Where(p=>p.Name.Contains(q,StringComparison.OrdinalIgnoreCase)||p.Publisher.Contains(q,StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+    private void FilterServices(object sender,TextChangedEventArgs e)=>RefreshServices();
+    private void RefreshServices() {
+        if(ServicesGrid==null || ServiceFilter==null || diagnostics==null) return;
+        var q=ServiceFilter.Text.Trim();
+        ServicesGrid.ItemsSource=diagnostics.Services.Where(p=>p.Name.Contains(q,StringComparison.OrdinalIgnoreCase)||p.DisplayName.Contains(q,StringComparison.OrdinalIgnoreCase)||p.Path.Contains(q,StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+    private void ServiceSelected(object sender,SelectionChangedEventArgs e) {
+        if(ServiceDetail!=null && ServicesGrid.SelectedItem is ServiceReading s)
+            ServiceDetail.Text=$"{s.Name} · PID {s.Pid} · {s.Account}\n{s.Path}\n{s.Note}";
+    }
+    private void BootEventSelected(object sender,SelectionChangedEventArgs e) {
+        if(BootDetail!=null && BootEventsGrid.SelectedItem is EventReading ev) BootDetail.Text=ev.Message;
+    }
+    private async void UninstallSelected(object sender,RoutedEventArgs e) {
+        if(ProgramsGrid.SelectedItem is not ProgramReading p) {ProgramStatus.Text="Seleziona un programma.";return;}
+        try {
+            if(p.Note.StartsWith("Componente nascosto")) {ProgramStatus.Text="Componente nascosto: usa il programma proprietario o le Impostazioni Windows.";return;}
+            if(!elevated && SystemAudit.VerifyMsi(p)) {
+                if(MessageBox.Show(this,$"Avviare la disinstallazione di {p.Name} ({p.Version})? Windows Installer mostrerà la propria interfaccia. Salva il lavoro prima di continuare.","Disinstallazione",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes) return;
+                var exe=System.IO.Path.Combine(Environment.SystemDirectory,"msiexec.exe");
+                var psi=new System.Diagnostics.ProcessStartInfo(exe) {UseShellExecute=true,Arguments="/x "+p.MsiProductCode+" /norestart"};
+                using var process=System.Diagnostics.Process.Start(psi);
+                if(process==null) throw new InvalidOperationException("Avvio non riuscito.");
+                ProgramStatus.Text="Disinstallazione interattiva avviata. Attendi il termine.";
+                await process.WaitForExitAsync(stop.Token);
+                ProgramStatus.Text=$"Windows Installer ha restituito {process.ExitCode}. Ripeti Analizza sistema per aggiornare l'inventario.";
+            } else {
+                if(MessageBox.Show(this,$"Aprire App installate di Windows per cercare e disinstallare {p.Name}?","Disinstallazione guidata",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+                using var process=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:appsfeatures"){UseShellExecute=true});
+                ProgramStatus.Text="Cerca: "+p.Name+". Poi conferma in Windows.";
+            }
+        } catch(Exception ex) {ProgramStatus.Text="Disinstallazione non avviata o interrotta: "+ex.Message;}
+    }
+    private async void ScanSpace(object sender,RoutedEventArgs e) {
+        var dialog=new OpenFolderDialog{Title="Seleziona cartella o unità per l'analisi dello spazio"};
+        if(dialog.ShowDialog()!=true)return;
+        SpaceButton.IsEnabled=false;CancelSpaceButton.IsEnabled=true; SpaceStatus.Text="Scansione in corso…";
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);spaceCancel=cts;
+        try {
+            spaceScan=await Task.Run(()=>Maintenance.AnalyzeSpace(dialog.FolderName,cts.Token),cts.Token);
+            SpaceFoldersGrid.ItemsSource=spaceScan.Folders; SpaceFilesGrid.ItemsSource=spaceScan.LargestFiles;
+            SpaceStatus.Text=$"{spaceScan.Files:N0} file · {spaceScan.Bytes/1073741824d:N2} GiB logici · {spaceScan.Skipped} elementi saltati"+(spaceScan.Limited?" · limite raggiunto, risultati parziali":"");
+        } catch(OperationCanceledException){SpaceStatus.Text="Scansione interrotta.";}
+        catch(Exception ex){SpaceStatus.Text=ex.Message;}
+        finally {spaceCancel=null;SpaceButton.IsEnabled=true;CancelSpaceButton.IsEnabled=false;}
+    }
+    private void CancelSpace(object sender,RoutedEventArgs e)=>spaceCancel?.Cancel();
 }

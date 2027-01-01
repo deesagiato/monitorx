@@ -51,3 +51,6 @@ Build automatica Windows tramite GitHub Actions. Prima versione sperimentale: va
 
 ## v0.1.3
 Modalità leggera predefinita (2 s, 5 s minimizzata), processi ogni 6/12 s; modalità dettagliata ogni secondo. Il report riporta modalità e orario dei processi, che possono essere meno recenti. I picchi brevi possono sfuggire. Il pulsante amministratore usa UAC e riavvia l'app dopo conferma; esportare prima il report. Per tornare in modalità standard riaprire normalmente. Installazione aggiornamenti solo non elevata.
+
+## v0.1.4
+Inventario servizi su richiesta, ricerca per nome/percorso, correlazioni indicative agli errori SCM recenti; dettagli avvio eventi 101–110. Programmi: MSI verificati via registro e disinstallazione interattiva solo in modalità normale; altri programmi tramite Impostazioni Windows. Analisi spazio in sola lettura (dimensioni logiche, limiti 200.000 elementi/45 s, salta reparse/offline, cancellabile), top 100 file, sottocartelle; report con risultati parziali. Contatori affidabilità via associazione fisica, partizioni, piano energia, paging e TRIM in sola lettura. Non disabilita servizi né cancella file. Il report contiene percorsi, programmi, eventi: condividere solo dopo verifica.
