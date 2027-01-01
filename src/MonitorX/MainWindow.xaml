@@ -1,0 +1,52 @@
+<Window x:Class="MonitorX.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="MonitorX" Width="1200" Height="820" MinWidth="860" MinHeight="620" Background="#10141C" WindowStartupLocation="CenterScreen" Loaded="OnLoaded" Closed="OnClosed">
+  <DockPanel Margin="24">
+    <Grid DockPanel.Dock="Top" Margin="0,0,0,20">
+      <StackPanel><TextBlock FontSize="26" FontWeight="SemiBold" Text="MonitorX"/><TextBlock x:Name="StatusText" Foreground="{StaticResource Muted}" Text="Inizializzazione sensori…" Margin="0,5,0,0"/></StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Button x:Name="PauseButton" Click="TogglePause">Pausa</Button>
+        <Button Click="MarkIncident" Background="#8D4E29">Segna scatto</Button>
+        <Button Click="Export" Background="#286F70">Esporta report</Button>
+      </StackPanel>
+    </Grid>
+    <TextBlock DockPanel.Dock="Bottom" x:Name="Footer" Foreground="{StaticResource Muted}" Text="Monitoraggio locale • v0.1.0" Margin="0,15,0,0"/>
+    <TabControl Background="#10141C" BorderThickness="0" Padding="0,14,0,0">
+      <TabItem Header="Panoramica">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <UniformGrid Columns="4" Margin="0,0,0,14">
+              <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="CPU"/><TextBlock x:Name="CpuText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="CpuBar" Height="5" Maximum="100" Foreground="#56BECA" Background="#29364B"/><TextBlock x:Name="CpuTemp" Text="Temperatura N/D" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
+              <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="RAM"/><TextBlock x:Name="RamText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="RamBar" Height="5" Maximum="100" Foreground="#B894ED" Background="#29364B"/><TextBlock Text="Memoria fisica" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
+              <Border Style="{StaticResource Tile}"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="GPU"/><TextBlock x:Name="GpuText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="GpuBar" Height="5" Maximum="100" Foreground="#63D7A6" Background="#29364B"/><TextBlock x:Name="GpuTemp" Text="Temperatura N/D" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/><TextBlock x:Name="VramText" Text="VRAM N/D" Foreground="{StaticResource Muted}"/></StackPanel></Border>
+              <Border Style="{StaticResource Tile}" Margin="0"><StackPanel><TextBlock Foreground="{StaticResource Muted}" Text="DISCO (max)"/><TextBlock x:Name="DiskText" FontSize="35" FontWeight="SemiBold" Text="N/D"/><ProgressBar x:Name="DiskBar" Height="5" Maximum="100" Foreground="#F6B96F" Background="#29364B"/><TextBlock Text="Attività più alta rilevata" Foreground="{StaticResource Muted}" Margin="0,9,0,0"/></StackPanel></Border>
+            </UniformGrid>
+            <Border Style="{StaticResource Tile}" Margin="0,0,0,14">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,15"><TextBlock Text="Carico recente · 60 campioni" FontSize="17" FontWeight="SemiBold"/><TextBlock HorizontalAlignment="Right" Foreground="{StaticResource Muted}"><Run Foreground="#56BECA" Text="CPU   "/><Run Foreground="#B894ED" Text="RAM   "/><Run Foreground="#63D7A6" Text="GPU   "/><Run Foreground="#F6B96F" Text="Disco"/></TextBlock></DockPanel>
+                <Canvas x:Name="Chart" Height="155" ClipToBounds="True" SizeChanged="ChartSizeChanged"/>
+              </StackPanel>
+            </Border>
+            <Border Style="{StaticResource Tile}" Margin="0,0,0,14"><StackPanel><TextBlock FontSize="17" FontWeight="SemiBold" Text="Interpretazione"/><TextBlock x:Name="InsightText" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,7,0,0" Text="Attendo i primi campioni."/></StackPanel></Border>
+            <Border Style="{StaticResource Tile}" Margin="0"><StackPanel><TextBlock Text="Processi più attivi" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,10"/><DataGrid x:Name="ProcessGrid" Height="240"><DataGrid.Columns><DataGridTextColumn Header="Processo" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="PID" Binding="{Binding Pid}" Width="90"/><DataGridTextColumn Header="CPU %" Binding="{Binding Cpu, TargetNullValue=N/D}" Width="110"/><DataGridTextColumn Header="RAM MB" Binding="{Binding RamMb}" Width="130"/></DataGrid.Columns></DataGrid></StackPanel></Border>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="Sensori">
+        <DockPanel Margin="0,0,0,4"><TextBlock DockPanel.Dock="Top" Text="Valori esposti dai driver · unità definite dal tipo di sensore" Foreground="{StaticResource Muted}" Margin="0,0,0,10"/><DataGrid x:Name="SensorGrid"><DataGrid.Columns><DataGridTextColumn Header="Dispositivo" Binding="{Binding Device}" Width="2*"/><DataGridTextColumn Header="Tipo" Binding="{Binding Type}" Width="*"/><DataGridTextColumn Header="Sensore" Binding="{Binding Name}" Width="2*"/><DataGridTextColumn Header="Valore" Binding="{Binding Value, StringFormat=N2}" Width="110"/></DataGrid.Columns></DataGrid></DockPanel>
+      </TabItem>
+      <TabItem Header="Diagnostica">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <DockPanel Margin="0,0,0,12"><Button x:Name="ScanButton" Click="Scan" DockPanel.Dock="Right">Analizza sistema</Button><TextBlock x:Name="ScanStatus" Text="Avvia un'analisi locale degli eventi, dei volumi e delle voci di avvio." TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{StaticResource Muted}"/></DockPanel>
+            <TextBlock FontSize="17" Text="Spazio disco" Margin="0,0,0,8"/>
+            <DataGrid x:Name="VolumeGrid" Height="210"><DataGrid.Columns><DataGridTextColumn Header="Unità" Binding="{Binding Drive}" Width="*"/><DataGridTextColumn Header="Liberi GB" Binding="{Binding FreeGb}" Width="*"/><DataGridTextColumn Header="Totali GB" Binding="{Binding TotalGb}" Width="*"/><DataGridTextColumn Header="Occupato %" Binding="{Binding UsedPercent}" Width="*"/></DataGrid.Columns></DataGrid>
+            <TextBlock FontSize="17" Text="Errori e criticità di oggi" Margin="0,16,0,8"/>
+            <DataGrid x:Name="EventGrid" Height="200" SelectionChanged="EventSelected"><DataGrid.Columns><DataGridTextColumn Header="Ora" Binding="{Binding Time, StringFormat=HH:mm:ss}" Width="100"/><DataGridTextColumn Header="Registro" Binding="{Binding Log}" Width="100"/><DataGridTextColumn Header="Origine" Binding="{Binding Source}" Width="*"/><DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80"/></DataGrid.Columns></DataGrid>
+            <TextBox x:Name="EventDetail" Text="Seleziona un evento per leggerne la descrizione." TextWrapping="Wrap" IsReadOnly="True" Background="#171D27" Foreground="#EDF2F9" BorderThickness="0" Height="120" Padding="10" VerticalScrollBarVisibility="Auto" Margin="0,5,0,0"/>
+            <TextBlock FontSize="17" Text="Voci di avvio rilevate (stato non verificato)" Margin="0,16,0,8"/>
+            <DataGrid x:Name="StartupGrid" Height="220"><DataGrid.Columns><DataGridTextColumn Header="Nome" Binding="{Binding Name}" Width="*"/><DataGridTextColumn Header="Posizione" Binding="{Binding Location}" Width="2*"/></DataGrid.Columns></DataGrid>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

@@ -1,0 +1,147 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using Microsoft.Win32;
+
+namespace MonitorX;
+
+public partial class MainWindow : Window
+{
+    private readonly CancellationTokenSource stop = new();
+    private readonly Queue<Snapshot> history = new();
+    private readonly List<Incident> incidents = new();
+    private DiagnosticResult? diagnostics;
+    private volatile bool paused;
+    private bool closed;
+    private int count;
+    private DateTimeOffset sessionStart = DateTimeOffset.Now;
+    public MainWindow() => InitializeComponent();
+    private void OnLoaded(object sender, RoutedEventArgs e) => _ = Task.Run(MonitorLoop);
+    private void OnClosed(object? sender, EventArgs e) { closed = true; stop.Cancel(); }
+
+    private async Task MonitorLoop()
+    {
+        try {
+            using var sampler = new Sampler();
+            while (!stop.IsCancellationRequested)
+            {
+                if (paused) { await Task.Delay(200, stop.Token); continue; }
+                var start = System.Diagnostics.Stopwatch.StartNew();
+                Snapshot sample = sampler.Read();
+                if (stop.IsCancellationRequested) break;
+                await Dispatcher.InvokeAsync(() => { if (!closed && !paused) Present(sample); });
+                var delay = Math.Max(0, 1000 - (int)start.ElapsedMilliseconds);
+                await Task.Delay(delay, stop.Token);
+            }
+        } catch (OperationCanceledException) { }
+        catch (Exception ex) { if (!stop.IsCancellationRequested) await Dispatcher.InvokeAsync(() => StatusText.Text = "Monitoraggio interrotto: " + ex.Message); }
+    }
+
+    private static string Percent(double? value) => value.HasValue ? $"{value:0.0}%" : "N/D";
+    private static string Temp(double? value) => value.HasValue ? $"{value:0.0} °C" : "N/D";
+    private void Present(Snapshot s)
+    {
+        history.Enqueue(s);
+        if (history.Count > 3600) history.Dequeue();
+        count++;
+        CpuText.Text = Percent(s.Cpu); CpuBar.Value = s.Cpu ?? 0;
+        RamText.Text = Percent(s.Ram); RamBar.Value = s.Ram ?? 0;
+        GpuText.Text = Percent(s.Gpu); GpuBar.Value = s.Gpu ?? 0;
+        DiskText.Text = Percent(s.Disk); DiskBar.Value = s.Disk ?? 0;
+        CpuTemp.Text = "Temperatura " + Temp(s.CpuTemp);
+        GpuTemp.Text = "Temperatura " + Temp(s.GpuTemp);
+        VramText.Text = "VRAM " + Percent(s.Vram);
+        ProcessGrid.ItemsSource = s.Processes;
+        if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
+        StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
+        Footer.Text = $"Monitoraggio locale • v0.1.0 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
+        var notices = new List<string>();
+        foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
+            if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
+        if (s.CpuTemp >= 90) notices.Add("CPU calda: verificare limiti specifici del modello e frequenze.");
+        if (s.GpuTemp >= 85) notices.Add("GPU calda: confrontare con i limiti del modello.");
+        if (s.Gpu == null || s.Disk == null) notices.Add("Alcuni sensori non sono disponibili; N/D non equivale a zero.");
+        if (s.SampleMs > 1000) notices.Add("L'acquisizione supera un secondo: intervallo effettivo maggiore.");
+        if (!string.IsNullOrEmpty(s.SensorWarning)) notices.Add("Sensori: " + s.SensorWarning);
+        InsightText.Text = notices.Count == 0 ? "Nessuna soglia indicativa superata nel campione corrente. Un rallentamento breve può comunque sfuggire." : string.Join("\n", notices);
+        DrawChart();
+    }
+    private void ChartSizeChanged(object sender, SizeChangedEventArgs e) => DrawChart();
+    private void DrawChart()
+    {
+        if (Chart == null) return;
+        Chart.Children.Clear();
+        double w = Chart.ActualWidth, h = Chart.ActualHeight;
+        if (w < 20 || h < 20) return;
+        const double left = 39;
+        for (int i = 0; i <= 4; i++) {
+            double y = 8 + (h - 16) * i / 4;
+            Chart.Children.Add(new Line { X1 = left, X2 = w, Y1 = y, Y2 = y, Stroke = new SolidColorBrush(Color.FromRgb(50,60,78)), StrokeThickness = 1 });
+            var label = new TextBlock { Text = $"{100-i*25}%", FontSize = 10, Foreground = Brushes.SlateGray };
+            Canvas.SetTop(label, y-7); Chart.Children.Add(label);
+        }
+        var data = history.TakeLast(60).ToList();
+        Plot(x => x.Cpu, "#56BECA"); Plot(x => x.Ram, "#B894ED"); Plot(x => x.Gpu, "#63D7A6"); Plot(x => x.Disk, "#F6B96F");
+        void Plot(Func<Snapshot,double?> selector, string color)
+        {
+            Polyline? line = null;
+            for (int i=0; i<data.Count; i++) {
+                var value = selector(data[i]);
+                if (!value.HasValue) { line = null; continue; }
+                if (line == null) {
+                    line = new Polyline { Stroke = (Brush)new BrushConverter().ConvertFromString(color)!, StrokeThickness = 2 };
+                    Chart.Children.Add(line);
+                }
+                line.Points.Add(new Point(left + (w-left) * (60-data.Count+i)/59, 8+(h-16)*(1-Math.Clamp(value.Value,0,100)/100)));
+            }
+        }
+    }
+    private void TogglePause(object sender, RoutedEventArgs e)
+    {
+        paused = !paused;
+        PauseButton.Content = paused ? "Riprendi" : "Pausa";
+        if (paused) StatusText.Text = "Monitoraggio in pausa";
+    }
+    private void MarkIncident(object sender, RoutedEventArgs e)
+    {
+        incidents.Add(new(DateTimeOffset.Now, history.Reverse().Skip(1).FirstOrDefault(), history.LastOrDefault()));
+        if (incidents.Count > 500) incidents.RemoveAt(0);
+        Footer.Text = $"Scatto registrato alle {DateTime.Now:HH:mm:ss} • {incidents.Count} scatti";
+    }
+    private async void Scan(object sender, RoutedEventArgs e)
+    {
+        ScanButton.IsEnabled = false; ScanStatus.Text = "Analisi in corso…";
+        try {
+            diagnostics = await Task.Run(Diagnostics.Run);
+            VolumeGrid.ItemsSource = diagnostics.Volumes;
+            EventGrid.ItemsSource = diagnostics.Events;
+            StartupGrid.ItemsSource = diagnostics.Startup;
+            ScanStatus.Text = $"Analisi completata · {diagnostics.Events.Count} eventi · {diagnostics.Warnings.Count} limitazioni" +
+                (diagnostics.Warnings.Count > 0 ? "\n" + string.Join("\n", diagnostics.Warnings) : "");
+        } catch (Exception ex) { ScanStatus.Text = "Analisi non riuscita: " + ex.Message; }
+        finally { ScanButton.IsEnabled = true; }
+    }
+    private void EventSelected(object sender, SelectionChangedEventArgs e)
+    {
+        if (EventDetail != null && EventGrid.SelectedItem is EventReading ev) EventDetail.Text = ev.Message;
+    }
+    private async void Export(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog { Filter = "Report MonitorX (*.json)|*.json", FileName = $"monitorx-{DateTime.Now:yyyyMMdd-HHmmss}.json" };
+        if (dialog.ShowDialog() != true) return;
+        var samples = history.ToArray();
+        var summary = new (string, Func<Snapshot,double?>)[] { ("CPU", s=>s.Cpu), ("RAM", s=>s.Ram), ("GPU", s=>s.Gpu), ("Disco", s=>s.Disk) }
+            .Select(m => {
+                var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
+                return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
+            }).ToArray();
+        var report = new { Version="0.1.0", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, Samples=samples };
+        try {
+            await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
+            Footer.Text = "Report salvato localmente.";
+        } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Esportazione non riuscita"); }
+    }
+}
