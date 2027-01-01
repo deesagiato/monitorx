@@ -15,6 +15,9 @@ public sealed class Sampler : IDisposable
     private string? hardwareError;
     private Dictionary<(int Pid, long Start), double> previous = new();
     private double lastProcessTime;
+    private List<ProcessReading> cachedProcesses = new();
+    private DateTimeOffset? processesTime;
+    private double lastProcessRefresh = double.NegativeInfinity;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private (ulong idle, ulong kernel, ulong user)? previousCpu;
 
@@ -26,7 +29,7 @@ public sealed class Sampler : IDisposable
         } catch (Exception ex) { hardwareError = ex.Message; try { hardware?.Close(); } catch { } hardware = null; }
     }
 
-    public Snapshot Read()
+    public Snapshot Read(bool lightweight = true, bool minimized = false)
     {
         var watch = Stopwatch.StartNew();
         var sensors = new List<SensorReading>();
@@ -45,7 +48,7 @@ public sealed class Sampler : IDisposable
             cachedDisks = diskTask.Result; diskTime = DateTimeOffset.Now; diskWarning = disks.Warning; diskTask = null;
         } else if (diskTask is { IsFaulted: true }) { diskWarning = "Contatori disco non disponibili."; diskTask = null; }
         diskTask ??= Task.Run(disks.Read);
-        var diskRows = DateTimeOffset.Now - diskTime < TimeSpan.FromSeconds(3) ? cachedDisks : new List<DiskReading>();
+        var diskRows = DateTimeOffset.Now - diskTime < TimeSpan.FromSeconds(lightweight && minimized ? 6 : 3) ? cachedDisks : new List<DiskReading>();
         var windowsDisk = diskRows.Select(x => x.ActivePercent).DefaultIfEmpty().Max();
         var hardwareDisk = Max(sensors, s => s.Category == "Storage" && s.Type == "Load" && s.Name.Contains("Activity", StringComparison.OrdinalIgnoreCase));
         var disk = windowsDisk ?? hardwareDisk;
@@ -67,8 +70,12 @@ public sealed class Sampler : IDisposable
             sensors.RemoveAll(s => s.Category == "Cpu" && (s.Type == "Voltage" || s.Type == "Power"));
             warning = string.Join(" · ", new[] { warning, "Tensione e potenza CPU non verificabili; escluse." }.Where(s => !string.IsNullOrWhiteSpace(s)));
         }
-        var processes = Processes();
-        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning, diskRows, diskSource, clockMhz);
+        var interval = lightweight ? (minimized ? 12 : 6) : 1;
+        if(clock.Elapsed.TotalSeconds - lastProcessRefresh >= interval) {
+            cachedProcesses = Processes(); processesTime = DateTimeOffset.Now; lastProcessRefresh = clock.Elapsed.TotalSeconds;
+        }
+        var processes = cachedProcesses;
+        return new Snapshot(DateTimeOffset.Now, cpu, ram, gpu, disk, cpuTemp, gpuTemp, vram, watch.Elapsed.TotalMilliseconds, processes, sensors, warning, diskRows, diskSource, clockMhz, processesTime, lightweight ? (minimized ? "LightBackground" : "Light") : "Detailed");
     }
 
     private static double? Max(IEnumerable<SensorReading> readings, Func<SensorReading, bool> predicate) =>
@@ -78,7 +85,7 @@ public sealed class Sampler : IDisposable
     {
         device.Update();
         foreach (var sensor in device.Sensors)
-            if (sensor.Value is float value && float.IsFinite(value) && (sensor.SensorType != SensorType.Temperature || (value > 0 && value < 150)))
+            if (sensor.Value is float value && float.IsFinite(value) && (sensor.SensorType != SensorType.Temperature || (value > 0 && value < 150)) && (sensor.SensorType != SensorType.Clock || value > 0))
                 readings.Add(new(device.Name, device.HardwareType.ToString(), sensor.SensorType.ToString(), sensor.Name, value));
         foreach (var child in device.SubHardware) Collect(child, readings);
     }

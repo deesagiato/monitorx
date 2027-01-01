@@ -5,7 +5,7 @@ public record ProcessReading(string Name, int Pid, double? Cpu, double RamMb);
 public record Snapshot(DateTimeOffset Time, double? Cpu, double? Ram, double? Gpu, double? Disk,
     double? CpuTemp, double? GpuTemp, double? Vram, double SampleMs,
     List<ProcessReading> Processes, List<SensorReading> Sensors, string? SensorWarning,
-    List<DiskReading> Disks, string DiskSource, double? CpuClockMhz);
+    List<DiskReading> Disks, string DiskSource, double? CpuClockMhz, DateTimeOffset? ProcessesTime = null, string SamplingMode = "Detailed");
 public record Incident(DateTimeOffset Time, Snapshot? Previous, Snapshot? Latest);
 public record VolumeReading(string Drive, double FreeGb, double TotalGb, double UsedPercent);
 public record EventReading(DateTime Time, string Log, string Source, long Id, string Message);

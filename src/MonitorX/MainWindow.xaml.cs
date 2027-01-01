@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Principal;
+using System.ComponentModel;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -15,11 +17,39 @@ public partial class MainWindow : Window
     private readonly List<Incident> incidents = new();
     private DiagnosticResult? diagnostics;
     private volatile bool paused;
+    private volatile bool lightweight = true;
+    private volatile bool minimized;
+    private bool elevated;
+    private bool relaunching;
     private bool closed;
     private int count;
     private DateTimeOffset sessionStart = DateTimeOffset.Now;
     public MainWindow() => InitializeComponent();
-    private async void OnLoaded(object sender, RoutedEventArgs e) { _ = Task.Run(MonitorLoop); await CheckUpdateCore(); }
+    private async void OnLoaded(object sender, RoutedEventArgs e) {
+        using var identity = WindowsIdentity.GetCurrent();
+        elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        PrivilegeText.Text = elevated ? "Amministratore · riapri normalmente per installare aggiornamenti" : "Modalità standard";
+        AdminButton.IsEnabled = !elevated;
+        if(elevated) AdminButton.Content = "Privilegi amministrativi attivi";
+        _ = Task.Run(MonitorLoop); await CheckUpdateCore();
+    }
+    private void WindowStateChanged(object? sender, EventArgs e) => minimized = WindowState == WindowState.Minimized;
+    private void ToggleMode(object sender,RoutedEventArgs e) {
+        lightweight = !lightweight;
+        ModeButton.Content = lightweight ? "Leggero · 2 s" : "Dettagliato · 1 s";
+    }
+    private void Elevate(object sender,RoutedEventArgs e) {
+        if(elevated || relaunching) return;
+        if(MessageBox.Show(this,"MonitorX si riavvierà con privilegi amministrativi. Esporta prima il report se vuoi conservare questa sessione. Procedere?","Avvio amministratore",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
+        try {
+            relaunching=true;
+            var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Eseguibile non disponibile.");
+            using var next = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe) { UseShellExecute=true, Verb="runas", WorkingDirectory=AppContext.BaseDirectory });
+            if(next==null) throw new InvalidOperationException("Avvio non riuscito.");
+            Application.Current.Shutdown();
+        } catch(Win32Exception ex) when(ex.NativeErrorCode==1223) { relaunching=false; }
+        catch(Exception ex) { relaunching=false; MessageBox.Show(this,ex.Message,"Avvio non riuscito"); }
+    }
     private void OnClosed(object? sender, EventArgs e) { closed = true; stop.Cancel(); }
 
     private async Task MonitorLoop()
@@ -30,10 +60,12 @@ public partial class MainWindow : Window
             {
                 if (paused) { await Task.Delay(200, stop.Token); continue; }
                 var start = System.Diagnostics.Stopwatch.StartNew();
-                Snapshot sample = sampler.Read();
+                bool light = lightweight, hidden = minimized;
+                Snapshot sample = sampler.Read(light,hidden);
                 if (stop.IsCancellationRequested) break;
                 await Dispatcher.InvokeAsync(() => { if (!closed && !paused) Present(sample); });
-                var delay = Math.Max(0, 1000 - (int)start.ElapsedMilliseconds);
+                var interval = light ? (hidden ? 5000 : 2000) : 1000;
+                var delay = Math.Max(0, interval - (int)start.ElapsedMilliseconds);
                 await Task.Delay(delay, stop.Token);
             }
         } catch (OperationCanceledException) { }
@@ -45,8 +77,9 @@ public partial class MainWindow : Window
     private void Present(Snapshot s)
     {
         history.Enqueue(s);
-        if (history.Count > 3600) history.Dequeue();
+        while (history.Count > 3600 || (history.Count > 1 && s.Time - history.Peek().Time > TimeSpan.FromHours(1))) history.Dequeue();
         count++;
+        if (minimized) return;
         CpuText.Text = Percent(s.Cpu); CpuBar.Value = s.Cpu ?? 0;
         RamText.Text = Percent(s.Ram); RamBar.Value = s.Ram ?? 0;
         GpuText.Text = Percent(s.Gpu); GpuBar.Value = s.Gpu ?? 0;
@@ -54,14 +87,15 @@ public partial class MainWindow : Window
         CpuTemp.Text = "Temperatura " + Temp(s.CpuTemp);
         CpuClock.Text = s.CpuClockMhz is double mhz ? $"Core max {mhz/1000:0.00} GHz" : "Frequenza N/D";
         DiskSourceText.Text = s.DiskSource;
-        DiskGrid.ItemsSource = s.Disks;
+        if (DiskGrid.IsVisible && !ReferenceEquals(DiskGrid.ItemsSource,s.Disks)) DiskGrid.ItemsSource = s.Disks;
         DiskStatus.Text = s.Disks.Count > 0 ? $"{s.Disks.Count} dischi · latenza media delle operazioni concluse (N/D se nessuna)" : "Contatori Windows non disponibili o non ancora inizializzati.";
         GpuTemp.Text = "Temperatura " + Temp(s.GpuTemp);
         VramText.Text = "VRAM " + Percent(s.Vram);
-        ProcessGrid.ItemsSource = s.Processes;
+        if (ProcessGrid.IsVisible && !ReferenceEquals(ProcessGrid.ItemsSource,s.Processes)) ProcessGrid.ItemsSource = s.Processes;
+        if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.2 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
+        Footer.Text = $"Monitoraggio locale • v0.1.3 • {incidents.Count} scatti registrati • {history.Count} campioni conservati";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -78,7 +112,7 @@ public partial class MainWindow : Window
     private void ChartSizeChanged(object sender, SizeChangedEventArgs e) => DrawChart();
     private void DrawChart()
     {
-        if (Chart == null) return;
+        if (Chart == null || !Chart.IsVisible || minimized) return;
         Chart.Children.Clear();
         double w = Chart.ActualWidth, h = Chart.ActualHeight;
         if (w < 20 || h < 20) return;
@@ -145,7 +179,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.2", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, Benchmark=benchmark, Samples=samples };
+        var report = new { Version="0.1.3", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, Benchmark=benchmark, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
@@ -185,12 +219,13 @@ public partial class MainWindow : Window
         try {
             release=await Updater.Check(stop.Token);
             UpdateStatus.Text=release==null?"Nessuna release più recente accessibile.":$"Disponibile v{release.Version}.";
-            InstallUpdateButton.IsEnabled=release!=null;
+            InstallUpdateButton.IsEnabled=release!=null && !elevated;
+            if(release!=null && elevated) UpdateStatus.Text += " Chiudi e riapri in modalità standard per installare.";
         } catch(Exception ex) { UpdateStatus.Text="Controllo non riuscito: "+ex.Message; }
         finally { CheckUpdateButton.IsEnabled=true; }
     }
     private async void InstallUpdate(object sender,RoutedEventArgs e) {
-        if(release==null) return;
+        if(release==null || elevated) return;
         if(MessageBox.Show(this,"La nuova versione verrà scaricata, verificata e avviata. La sessione corrente non salvata verrà chiusa; esporta prima il report se necessario. Continuare?","Aggiornamento",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
         try {

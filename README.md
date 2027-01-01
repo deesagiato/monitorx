@@ -48,3 +48,6 @@ Build automatica Windows tramite GitHub Actions. Prima versione sperimentale: va
 - Benchmark CPU SHA-256 locale, non confrontabile con Cinebench o render video.
 - Check aggiornamenti via GitHub Releases (repo pubblico o accessibile senza login); checksum SHA-256, installazione separata in LocalAppData, conferma prima di avviare. Non è una firma Authenticode. Avvia la nuova versione dal percorso indicato o dal menu Start. Nessun aggiornamento elevato.
 - I report possono contenere nomi programmi, percorsi e registri: condividere solo dopo verifica.
+
+## v0.1.3
+Modalità leggera predefinita (2 s, 5 s minimizzata), processi ogni 6/12 s; modalità dettagliata ogni secondo. Il report riporta modalità e orario dei processi, che possono essere meno recenti. I picchi brevi possono sfuggire. Il pulsante amministratore usa UAC e riavvia l'app dopo conferma; esportare prima il report. Per tornare in modalità standard riaprire normalmente. Installazione aggiornamenti solo non elevata.
