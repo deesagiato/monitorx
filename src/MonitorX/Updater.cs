@@ -11,7 +11,7 @@ namespace MonitorX;
 public record ReleaseInfo(Version Version, Uri Archive, Uri Checksum);
 public static class Updater
 {
-    public static readonly Version Current = new(0,1,7);
+    public static readonly Version Current = new(0,1,8);
     private const string Repo="deesagiato/monitorx";
     private static readonly HttpClient Http=new(){Timeout=TimeSpan.FromMinutes(5)};
     static Updater() { Http.DefaultRequestHeaders.UserAgent.ParseAdd("MonitorX/"+Current); }

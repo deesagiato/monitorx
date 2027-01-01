@@ -11,7 +11,7 @@ public static class ResidueAudit
 {
     private static string Clean(string s)=>new string(s.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
     private static bool Within(string a,string b)=>a.Equals(b,StringComparison.OrdinalIgnoreCase)||a.StartsWith(b.TrimEnd('\\')+"\\",StringComparison.OrdinalIgnoreCase);
-    private static string? LocalPath(string? s){
+    internal static string? LocalPath(string? s){
         if(string.IsNullOrWhiteSpace(s)||s=="N/D")return null;
         try{
             s=Environment.ExpandEnvironmentVariables(s.Trim().Trim('"'));
@@ -20,7 +20,7 @@ public static class ResidueAudit
             return new DriveInfo(Path.GetPathRoot(p)!).DriveType==DriveType.Fixed?p:null;
         }catch{return null;}
     }
-    private static bool Missing(string? path){
+    internal static bool Missing(string? path){
         if(path==null)return false;
         // Only local, fixed volumes; access denied is not absence. Do not follow reparse ancestors.
         try{
@@ -51,7 +51,7 @@ public static class ResidueAudit
         var inventoryOk=programs.Count>0&&warnings.Count==before;
         var known=programs.Select(p=>LocalPath(p.Location)).Where(p=>p!=null).Cast<string>().ToList();
         var names=programs.SelectMany(p=>new[]{Clean(p.Name),Clean(p.Publisher)}).Where(n=>n.Length>=4&&n!="nd").Distinct().ToList();
-        var protectedNames=new HashSet<string>(new[]{"microsoft","windows","packages","packagecache","commonfiles","windowsapps","modifiablewindowsapps","programdata","applicationdata","temp","cache","google","adobe","nvidia","amd","intel","monitorx","systemvolumeinformation","recyclebin","fonts","drivers","microsoftshared","programs"},StringComparer.OrdinalIgnoreCase);
+        var protectedNames=new HashSet<string>(new[]{"microsoft","windows","packages","packagecache","commonfiles","windowsapps","modifiablewindowsapps","programdata","applicationdata","temp","cache","google","adobe","nvidia","amd","intel","monitorx","systemvolumeinformation","recyclebin","fonts","drivers","microsoftshared","programs","dotnet","referenceassemblies","vstplugins","msbuild","internetexplorer","nuget","usoprivate","usoshared","softwaredistribution","virtualstore","wtablet","isolatedstorage","backup","iloklicensemanager","spitfireaudio","steinberg","vmix","vmixndihelper","syncrosoft","elicenser","digidesign","avid","redgiant","nativeaccess2updater","windowsdefender","windowsmail","windowsmediaplayer","windowsnt","windowsphotoviewer","windowspowershell"},StringComparer.OrdinalIgnoreCase);
         var roots=new[]{Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData)};
         if(inventoryOk)foreach(var root in roots.Where(r=>!string.IsNullOrEmpty(r)).Distinct(StringComparer.OrdinalIgnoreCase)){
             if(limited)break;
@@ -61,9 +61,9 @@ public static class ResidueAudit
                     if(!More())break;
                     try{
                         var name=Path.GetFileName(path);var key=Clean(name);
-                        if(key.Length<4||protectedNames.Contains(key)||name.StartsWith('.')||(File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.System|FileAttributes.Hidden))!=0)continue;
+                        if(key.Length<4||key.StartsWith("windows",StringComparison.Ordinal)||protectedNames.Contains(key)||name.StartsWith('.')||(File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Offline|FileAttributes.System|FileAttributes.Hidden))!=0)continue;
                         if(known.Any(p=>Within(path,p)||Within(p,path))||names.Any(n=>n.Contains(key,StringComparison.Ordinal)||key.Contains(n,StringComparison.Ordinal)))continue;
-                        rows.Add(new("Cartella non associata",name,path,"Da verificare","Nessuna corrispondenza evidente nel registro programmi. Può appartenere a software portatile, plugin, app Store, dati o programmi ancora installati."));
+                        rows.Add(new("Cartella non associata",name,path,"Da verificare","Nessuna corrispondenza evidente nel registro programmi. Può appartenere a software portatile, plugin, app Store, dati o programmi ancora installati.",Modified:Directory.GetLastWriteTime(path)));
                     }catch(IOException){}catch(UnauthorizedAccessException){}
                 }
             }catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){warnings.Add(root+": "+ex.Message);}

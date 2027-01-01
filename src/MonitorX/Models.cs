@@ -33,8 +33,13 @@ public record DriverAuditResult(DateTimeOffset Captured,List<DriverReading> Driv
 public record DriverUpdateResult(DateTimeOffset Checked,List<DriverCandidate> Candidates,string Status);
 public record DriverLocalPackages(DateTimeOffset Checked,string DeviceId,string Name,string Output,int? ExitCode);
 
-public record ResidueReading(string Kind,string Name,string Path,string Risk,string Reason,long? Bytes=null,int? Count=null){public double? MiB=>Bytes/1048576d;}
+public record ResidueReading(string Kind,string Name,string Path,string Risk,string Reason,long? Bytes=null,int? Count=null,DateTime? Modified=null,bool? SizePartial=null){public double? MiB=>Bytes/1048576d;}
 public record ResidueResult(DateTimeOffset Time,List<ResidueReading> Candidates,List<string> Warnings,int Visited,bool Limited);
 public record SensorSummary(string Device,string Category,string Type,string Name,string Unit,double Current,double Min,double Average,double Max,int Samples,string Id);
 public record DuplicateResult(string Root,List<DuplicateEntry> Files,int Visited,long HashedBytes,bool Limited,int Skipped);
 public record DuplicateEntry(string Group,string Path,long Bytes){public double MiB=>Bytes/1048576d;}
+
+public record TaskActionReading(string Path,string Arguments,bool? Missing);
+public record ScheduledTaskReading(string Path,string Author,bool Enabled,string State,DateTime? LastRun,DateTime? NextRun,string Result,string Triggers,List<TaskActionReading> Actions,string Note,bool CanDisable,bool CanRestore,string Fingerprint);
+public record ScheduledTaskAudit(DateTimeOffset Time,List<ScheduledTaskReading> Tasks,List<string> Warnings,bool Limited);
+public record TaskChange(string Path,string Fingerprint,DateTimeOffset Time,string Action,string Status);

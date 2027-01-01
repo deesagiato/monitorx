@@ -24,13 +24,14 @@ public partial class MainWindow : Window
     private bool closed;
     private int count;
     private DateTimeOffset sessionStart = DateTimeOffset.Now;
-    public MainWindow() { InitializeComponent(); Closing += (_,e)=>{if(driverTransferBusy){e.Cancel=true;MessageBox.Show(this,"Attendi il completamento dell'operazione Windows Update prima di chiudere MonitorX.");}}; }
+    public MainWindow() { InitializeComponent(); Closing += (_,e)=>{if(driverTransferBusy||taskBusy&&taskCancel==null){e.Cancel=true;MessageBox.Show(this,"Attendi il completamento dell'operazione prima di chiudere MonitorX.");}}; }
     private async void OnLoaded(object sender, RoutedEventArgs e) {
         using var identity = WindowsIdentity.GetCurrent();
         elevated = new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         PrivilegeText.Text = elevated ? "Amministratore · riapri normalmente per installare aggiornamenti" : "Modalità standard";
         AdminButton.IsEnabled = !elevated;
         if(elevated) AdminButton.Content = "Privilegi amministrativi attivi";
+        try{if(File.Exists(ResidueExclusionFile)&&new FileInfo(ResidueExclusionFile).Length<2*1024*1024)foreach(var p in JsonSerializer.Deserialize<List<string>>(File.ReadAllText(ResidueExclusionFile))??new())if(residueExclusions.Count<2000)residueExclusions.Add(p);}catch(Exception ex){ResidueStatus.Text="Esclusioni: "+ex.Message;}
         try{benchmarkHistory=BenchmarkHistory.Read();BenchmarkGrid.ItemsSource=benchmarkHistory;}catch(Exception ex){BenchmarkStatus.Text="Storico: "+ex.Message;}
         _ = Task.Run(MonitorLoop); await CheckUpdateCore();
     }
@@ -40,7 +41,7 @@ public partial class MainWindow : Window
         ModeButton.Content = lightweight ? "Leggero · 2 s" : "Dettagliato · 1 s";
     }
     private void Elevate(object sender,RoutedEventArgs e) {
-        if(elevated || relaunching || driverTransferBusy || benchmarkCancel!=null) return;
+        if(elevated || relaunching || driverTransferBusy || benchmarkCancel!=null || taskBusy) return;
         if(MessageBox.Show(this,"MonitorX si riavvierà con privilegi amministrativi. Esporta prima il report se vuoi conservare questa sessione. Procedere?","Avvio amministratore",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         try {
             relaunching=true;
@@ -98,7 +99,7 @@ public partial class MainWindow : Window
         if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
         if (SensorGrid.IsVisible) ShowSensors();
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.7 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
+        Footer.Text = $"Monitoraggio locale • v0.1.8 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -174,21 +175,62 @@ public partial class MainWindow : Window
     {
         if (EventDetail != null && EventGrid.SelectedItem is EventReading ev) EventDetail.Text = ev.Message;
     }
-    private async void Export(object sender, RoutedEventArgs e)
-    {
-        var dialog = new SaveFileDialog { Filter = "Report MonitorX (*.json)|*.json", FileName = $"monitorx-{DateTime.Now:yyyyMMdd-HHmmss}.json" };
-        if (dialog.ShowDialog() != true) return;
+    private object BuildReport(){
         var samples = history.ToArray();
         var summary = new (string, Func<Snapshot,double?>)[] { ("CPU", s=>s.Cpu), ("RAM", s=>s.Ram), ("GPU", s=>s.Gpu), ("Disco", s=>s.Disk) }
             .Select(m => {
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.7", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Residues=residues, Duplicates=duplicates, SensorStatistics=SensorRows(), Drivers=driverAudit, DriverUpdates=driverUpdates, DriverTransfers=driverTransfers.ToArray(), LocalDriverPackages=localDriverPackages, Benchmark=benchmark, BenchmarkHistory=benchmarkHistory, Samples=samples };
-        try {
-            await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
-            Footer.Text = "Report salvato localmente.";
-        } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Esportazione non riuscita"); }
+        return new { Version="0.1.8", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Residues=residues, Duplicates=duplicates, SensorStatistics=SensorRows(), Drivers=driverAudit, DriverUpdates=driverUpdates, DriverTransfers=driverTransfers.ToArray(), LocalDriverPackages=localDriverPackages, Benchmark=benchmark, BenchmarkHistory=benchmarkHistory, Tasks=taskAudit, TaskChanges=taskChanges.ToArray(), ResidueExclusions=residueExclusions.ToArray(), Samples=samples };
+    }
+    private object BuildSummary(){
+        var samples=history.ToArray();
+        var summary=new (string,Func<Snapshot,double?>)[]{("CPU",s=>s.Cpu),("RAM",s=>s.Ram),("GPU",s=>s.Gpu),("Disco",s=>s.Disk)}.Select(m=>{
+            var values=samples.Select(m.Item2).OfType<double>().ToArray();
+            return new{Metric=m.Item1,Average=values.Length>0?(double?)values.Average():null,Maximum=values.Length>0?(double?)values.Max():null,Above90=values.Count(v=>v>=90)};
+        }).ToArray();
+        return new{Version="0.1.8",SessionStart=sessionStart,Exported=DateTimeOffset.Now,TotalSamples=count,Summary=summary,CpuTemperature=latest?.CpuTemp,GpuTemperature=latest?.GpuTemp,Incidents=incidents.Count,Volumes=diagnostics?.Volumes,Boot=diagnostics?.Boot.Take(3),ResidueCount=residues?.Candidates.Count,TaskCount=taskAudit?.Tasks.Count,TaskCandidates=taskAudit?.Tasks.Count(x=>x.CanDisable),DriverCandidates=driverUpdates?.Candidates.Count,Benchmark=benchmark==null?null:benchmark with{Timeline=null}};
+    }
+    private object CurrentTabReport(){
+        var tab=(MainTabs.SelectedItem as TabItem)?.Header?.ToString()??"Panoramica";
+        object? data=tab switch{
+            "Pulizia"=>new{Residues=residues,Duplicates=duplicates,FolderScan=folderScan,SpaceScan=spaceScan,Exclusions=residueExclusions.ToArray()},
+            "Attività"=>new{AuditTime=taskAudit?.Time,Limited=taskAudit?.Limited,Warnings=taskAudit?.Warnings,Filter=(TaskFilterMode.SelectedItem as ComboBoxItem)?.Content?.ToString(),Tasks=TaskGrid.ItemsSource?.OfType<ScheduledTaskReading>().ToList(),Changes=taskChanges.ToArray()},
+            "Driver"=>new{Drivers=driverAudit,DriverUpdates=driverUpdates,DriverTransfers=driverTransfers.ToArray(),LocalDriverPackages=localDriverPackages},
+            "Sensori"=>SensorRows(),"Benchmark"=>new{Latest=benchmark,History=benchmarkHistory},
+            "Programmi"=>diagnostics?.InstalledPrograms,"Servizi"=>diagnostics?.Services,"Hardware"=>diagnostics?.Hardware,"Avvio"=>new{Boot=diagnostics?.Boot,Details=diagnostics?.BootDetails,Startup=diagnostics?.Startup},
+            "Dischi"=>new{Storage=diagnostics?.Storage,Volumes=diagnostics?.Volumes,Disks=latest?.Disks},
+            "Diagnostica"=>diagnostics,_=>BuildSummary()
+        };
+        return new{Version="0.1.8",Tab=tab,Exported=DateTimeOffset.Now,Data=data};
+    }
+    private async Task CopyPayload(object payload,string label){
+        if(copyBusy)return;copyBusy=true;CopyStatus.Text="Preparazione report…";
+        try{
+            string json=await Task.Run(()=>JsonSerializer.Serialize(payload,new JsonSerializerOptions{WriteIndented=true}));
+            if(json.Length>16000000){CopyStatus.Text="Report troppo grande per la copia integrata. Esporta il file oppure usa Copia scheda.";return;}
+            for(int i=0;;i++){try{Clipboard.SetText(json);break;}catch(System.Runtime.InteropServices.COMException)when(i<3){await Task.Delay(150);}}
+            CopyStatus.Text=label+" copiato negli appunti · "+json.Length.ToString("N0")+" caratteri. Incolla con Ctrl+V.";
+        }catch(Exception ex){CopyStatus.Text="Copia non riuscita: "+ex.Message;}
+        finally{copyBusy=false;}
+    }
+    private bool copyBusy;
+    private async void CopyReport(object sender,RoutedEventArgs e){
+        if(copyBusy)return;
+        if(MessageBox.Show(this,"Il report può contenere nomi, percorsi, processi, attività e registri privati. Copiarlo negli appunti? Per condividere meno dati usa Copia riepilogo.","Copia report",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        await CopyPayload(BuildReport(),"Report completo");
+    }
+    private async void CopySummary(object sender,RoutedEventArgs e)=>await CopyPayload(BuildSummary(),"Riepilogo");
+    private async void CopyCurrentTab(object sender,RoutedEventArgs e){
+        if(copyBusy)return;
+        if(MessageBox.Show(this,"La scheda può contenere percorsi e informazioni private. Copiare i dati negli appunti?","Copia scheda",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        await CopyPayload(CurrentTabReport(),"Dati scheda");
+    }
+    private async void Export(object sender, RoutedEventArgs e){
+        var dialog=new SaveFileDialog{Filter="Report MonitorX (*.json)|*.json",FileName=$"monitorx-{DateTime.Now:yyyyMMdd-HHmmss}.json"};
+        if(dialog.ShowDialog()!=true)return;var report=BuildReport();
+        try{await Task.Run(()=>File.WriteAllText(dialog.FileName,JsonSerializer.Serialize(report,new JsonSerializerOptions{WriteIndented=true})));CopyStatus.Text="Report salvato localmente.";}catch(Exception ex){MessageBox.Show(this,ex.Message,"Esportazione non riuscita");}
     }
 
     private CancellationTokenSource? folderCancel;
@@ -267,12 +309,95 @@ public partial class MainWindow : Window
         }).Where(r=>r.Name.Contains(search,StringComparison.OrdinalIgnoreCase)||r.Device.Contains(search,StringComparison.OrdinalIgnoreCase)).ToList();
         SensorGrid.ItemsSource=filtered;SensorSummaryText.Text=$"{filtered.Count} di {rows.Count} sensori · CPU temperatura {Temp(latest?.CpuTemp)} · frequenza {(latest?.CpuClockMhz is double clock?$"{clock:N0} MHz":"N/D")}. Statistiche dei campioni validi di sessione, non picchi assoluti.";
     }
+    private ScheduledTaskAudit? taskAudit;
+    private readonly List<TaskChange> taskChanges=new();
+    private CancellationTokenSource? taskCancel;
+    private bool taskBusy;
+    private async Task RefreshTaskAudit(){
+        if(taskBusy)return;taskBusy=true;TaskScanButton.IsEnabled=false;TaskCancelButton.IsEnabled=true;RefreshTaskButtons();TaskStatus.Text="Lettura attività pianificate…";
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);taskCancel=cts;
+        try{
+            taskAudit=await Task.Run(()=>ScheduledTasks.Scan(cts.Token),cts.Token);ShowTaskRows();
+            TaskStatus.Text=$"{taskAudit.Tasks.Count} attività · {taskAudit.Tasks.Count(t=>t.Enabled)} abilitate · {taskAudit.Tasks.Count(t=>t.CanDisable)} candidati disattivabili"+(taskAudit.Limited?" · risultati parziali":"")+(taskAudit.Warnings.Count>0?"\n"+string.Join("\n",taskAudit.Warnings.Take(5)):"");
+        }catch(OperationCanceledException){TaskStatus.Text="Analisi interrotta.";}catch(Exception ex){TaskStatus.Text=ex.Message;}
+        finally{taskCancel=null;taskBusy=false;TaskScanButton.IsEnabled=true;TaskCancelButton.IsEnabled=false;RefreshTaskButtons();}
+    }
+    private async void ScanTasks(object sender,RoutedEventArgs e)=>await RefreshTaskAudit();
+    private void CancelTasks(object sender,RoutedEventArgs e)=>taskCancel?.Cancel();
+    private void TaskFilterChanged(object sender,SelectionChangedEventArgs e)=>ShowTaskRows();
+    private void TaskSearchChanged(object sender,TextChangedEventArgs e)=>ShowTaskRows();
+    private void ShowTaskRows(){
+        if(TaskGrid==null||TaskFilterMode==null||TaskSearch==null||taskAudit==null)return;
+        string mode=(TaskFilterMode.SelectedItem as ComboBoxItem)?.Content?.ToString()??"Da verificare";string q=TaskSearch.Text.Trim();
+        TaskGrid.ItemsSource=taskAudit.Tasks.Where(t=>mode switch{"Tutte"=>true,"Attive"=>t.Enabled,"Disattivate"=>!t.Enabled,"Ripristinabili"=>t.CanRestore,_=>t.Actions.Any(a=>a.Missing==true)||t.Result=="0x80070002"||t.CanRestore}).Where(t=>t.Path.Contains(q,StringComparison.OrdinalIgnoreCase)||t.Author.Contains(q,StringComparison.OrdinalIgnoreCase)||t.Actions.Any(a=>a.Path.Contains(q,StringComparison.OrdinalIgnoreCase))).ToList();
+    }
+    private void RefreshTaskButtons(){
+        if(TaskGrid==null||TaskDisableButton==null||TaskRestoreButton==null)return;
+        var t=TaskGrid.SelectedItem as ScheduledTaskReading;
+        TaskDisableButton.IsEnabled=elevated&&!taskBusy&&t?.CanDisable==true;
+        TaskRestoreButton.IsEnabled=elevated&&!taskBusy&&t?.CanRestore==true;
+    }
+    private void TaskSelected(object sender,SelectionChangedEventArgs e){
+        RefreshTaskButtons();
+        if(TaskDetail!=null&&TaskGrid.SelectedItem is ScheduledTaskReading t)
+            TaskDetail.Text=t.Path+" · "+t.Author+"\n"+t.Note+" · "+t.Result+"\n"+string.Join("\n",t.Actions.Select(a=>a.Path+" "+a.Arguments+" · "+(a.Missing==true?"Mancante":a.Missing==false?"Presente":"N/D")));
+    }
+    private async void DisableSelectedTask(object sender,RoutedEventArgs e)=>await ChangeTask(false);
+    private async void RestoreSelectedTask(object sender,RoutedEventArgs e)=>await ChangeTask(true);
+    private async Task ChangeTask(bool enable){
+        if(taskBusy||!elevated||TaskGrid.SelectedItem is not ScheduledTaskReading t||!(enable?t.CanRestore:t.CanDisable))return;
+        if(MessageBox.Show(this,(enable?"Riattivare":"Disattivare")+" l'attività "+t.Path+"?\n"+string.Join("\n",t.Actions.Select(a=>a.Path))+"\nL'attività non viene eliminata.","Attività pianificata",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        taskBusy=true;TaskScanButton.IsEnabled=false;RefreshTaskButtons();string status;
+        try{var result=await Task.Run(()=>ScheduledTasks.Change(t,enable));taskChanges.Add(result);if(taskChanges.Count>200)taskChanges.RemoveAt(0);status=result.Action+" confermata: "+t.Path;}
+        catch(Exception ex){status="Modifica non confermata: "+ex.Message;}
+        finally{taskBusy=false;TaskScanButton.IsEnabled=true;RefreshTaskButtons();}
+        await RefreshTaskAudit();TaskStatus.Text=status+"\n"+TaskStatus.Text;
+    }
+    private void OpenTaskScheduler(object sender,RoutedEventArgs e){
+        try{using var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"taskschd.msc")){UseShellExecute=true});}
+        catch(Exception ex){TaskStatus.Text=ex.Message;}
+    }
+    private readonly HashSet<string> residueExclusions=new(StringComparer.OrdinalIgnoreCase);
+    private static string ResidueExclusionFile=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MonitorX","residue-exclusions.json");
+    private void SaveResidueExclusions(){
+        Directory.CreateDirectory(Path.GetDirectoryName(ResidueExclusionFile)!);var temp=ResidueExclusionFile+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{File.WriteAllText(temp,JsonSerializer.Serialize(residueExclusions));File.Move(temp,ResidueExclusionFile,true);}finally{try{File.Delete(temp);}catch{}}
+    }
+    private void ShowResidues(){
+        if(residues==null)return;ResidueGrid.ItemsSource=residues.Candidates.Where(r=>!residueExclusions.Contains(r.Path)).ToList();
+    }
+    private void ExcludeResidue(object sender,RoutedEventArgs e){
+        var rows=ResidueGrid.SelectedItems.OfType<ResidueReading>().Where(r=>r.Kind=="Cartella non associata").ToList();if(rows.Count==0)return;
+        if(MessageBox.Show(this,$"Nascondere {rows.Count} cartelle dalle scansioni visualizzate? Non modifica i file.","Escludi cartelle",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        try{foreach(var r in rows)if(residueExclusions.Count<2000)residueExclusions.Add(r.Path);SaveResidueExclusions();ShowResidues();ResidueStatus.Text=$"{residueExclusions.Count} percorsi esclusi. Le esclusioni non cancellano file.";}catch(Exception ex){ResidueStatus.Text=ex.Message;}
+    }
+    private void ResetResidueExclusions(object sender,RoutedEventArgs e){
+        if(MessageBox.Show(this,"Mostrare nuovamente tutti i percorsi esclusi?","Esclusioni",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        try{residueExclusions.Clear();SaveResidueExclusions();ShowResidues();}catch(Exception ex){ResidueStatus.Text=ex.Message;}
+    }
+    private void OpenResidueFolder(object sender,RoutedEventArgs e){
+        if(ResidueGrid.SelectedItem is not ResidueReading r)return;
+        if(r.Kind!="Cartella non associata"&&r.Kind!="Temp/cache"){ResidueDetail.Text="Apertura disponibile per le cartelle, non per le azioni o gli eseguibili.";return;}
+        try{if(!Directory.Exists(r.Path))throw new DirectoryNotFoundException();using var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe")){UseShellExecute=false,ArgumentList={r.Path}});}
+        catch(Exception ex){ResidueDetail.Text=ex.Message;}
+    }
+    private async void MeasureResidue(object sender,RoutedEventArgs e){
+        if(residueCancel!=null||ResidueGrid.SelectedItem is not ResidueReading r||residues==null||(r.Kind!="Cartella non associata"&&r.Kind!="Temp/cache"))return;
+        using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);residueCancel=cts;ResidueButton.IsEnabled=false;ResidueMeasureButton.IsEnabled=false;CancelResidueButton.IsEnabled=true;
+        try{
+            var result=await Task.Run(()=>Maintenance.AnalyzeSpace(r.Path,cts.Token),cts.Token);
+            var revised=r with{Bytes=result.Bytes,Count=(int?)Math.Min(result.Files,int.MaxValue),Modified=Directory.GetLastWriteTime(r.Path),SizePartial=result.Limited||result.Skipped>0};
+            residues=residues with{Candidates=residues.Candidates.Select(x=>x==r?revised:x).ToList()};ShowResidues();
+            ResidueDetail.Text=r.Path+$" · {result.Bytes/1048576d:N1} MiB · {result.Files} file"+(revised.SizePartial==true?" · risultato parziale":"")+"\n"+r.Reason;
+        }catch(OperationCanceledException){ResidueDetail.Text="Misurazione interrotta.";}catch(Exception ex){ResidueDetail.Text=ex.Message;}
+        finally{residueCancel=null;ResidueButton.IsEnabled=true;ResidueMeasureButton.IsEnabled=true;CancelResidueButton.IsEnabled=false;}
+    }
     private ResidueResult? residues;
     private DuplicateResult? duplicates;
     private CancellationTokenSource? residueCancel,duplicateCancel;
     private async void ScanResidues(object sender,RoutedEventArgs e){
         using var cts=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);residueCancel=cts;ResidueButton.IsEnabled=false;CancelResidueButton.IsEnabled=true;ResidueStatus.Text="Analisi in sola lettura…";
-        try{residues=await Task.Run(()=>ResidueAudit.Scan(cts.Token),cts.Token);ResidueGrid.ItemsSource=residues.Candidates;ResidueStatus.Text=$"{residues.Candidates.Count} indizi · {residues.Visited} elementi esaminati"+(residues.Limited?" · risultati parziali":"")+(residues.Warnings.Count>0?"\n"+string.Join("\n",residues.Warnings.Take(6)):"")+"\nNon eliminare in base al solo elenco.";}
+        try{residues=await Task.Run(()=>ResidueAudit.Scan(cts.Token),cts.Token);ShowResidues();ResidueStatus.Text=$"{residues.Candidates.Count} indizi · {residues.Visited} elementi esaminati"+(residues.Limited?" · risultati parziali":"")+(residues.Warnings.Count>0?"\n"+string.Join("\n",residues.Warnings.Take(6)):"")+"\nNon eliminare in base al solo elenco.";}
         catch(OperationCanceledException){ResidueStatus.Text="Analisi interrotta.";}catch(Exception ex){ResidueStatus.Text=ex.Message;}
         finally{residueCancel=null;ResidueButton.IsEnabled=true;CancelResidueButton.IsEnabled=false;}
     }
@@ -298,7 +423,7 @@ public partial class MainWindow : Window
         finally { CheckUpdateButton.IsEnabled=true; }
     }
     private async void InstallUpdate(object sender,RoutedEventArgs e) {
-        if(release==null || elevated || benchmarkCancel!=null) return;
+        if(release==null || elevated || benchmarkCancel!=null || taskBusy) return;
         if(MessageBox.Show(this,"La nuova versione verrà scaricata, verificata e avviata. La sessione corrente non salvata verrà chiusa; esporta prima il report se necessario. Continuare?","Aggiornamento",MessageBoxButton.YesNo)!=MessageBoxResult.Yes) return;
         CheckUpdateButton.IsEnabled=false; InstallUpdateButton.IsEnabled=false; UpdateStatus.Text="Download e verifica in corso…";
         try {
