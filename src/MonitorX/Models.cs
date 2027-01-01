@@ -23,3 +23,10 @@ public record ServiceReading(string Name,string DisplayName,string State,string 
 public record ProgramReading(string Name,string Publisher,string Version,string Location,string RegistryHive,string RegistryView,string Key,string? MsiProductCode,string Note);
 public record SizeReading(string Path,long Bytes,long Files) { public double GiB => Math.Round(Bytes/1073741824d,3); }
 public record SpaceScan(string Root,List<SizeReading> Folders,List<SizeReading> LargestFiles,long Files,long Bytes,int Skipped,bool Limited);
+
+public record DriverReading(string DeviceId,string Name,string Class,string Provider,string Version,string DriverDate,string Inf,bool? Signed,uint? ProblemCode,bool? Present,List<string> HardwareIds);
+public record DriverCandidate(string Title,string Provider,string Model,string HardwareId,string VersionDate,string UpdateId);
+public record DriverChange(DateTimeOffset Detected,string DeviceId,string Name,string PreviousVersion,string CurrentVersion,string PreviousInf,string CurrentInf);
+public record DriverAuditResult(DateTimeOffset Captured,List<DriverReading> Drivers,List<DriverChange> Changes,List<string> Warnings,List<EventReading> Events);
+public record DriverUpdateResult(DateTimeOffset Checked,List<DriverCandidate> Candidates,string Status);
+public record DriverLocalPackages(DateTimeOffset Checked,string DeviceId,string Name,string Output,int? ExitCode);

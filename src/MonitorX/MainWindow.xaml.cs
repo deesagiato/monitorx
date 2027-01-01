@@ -95,7 +95,7 @@ public partial class MainWindow : Window
         if (ProcessGrid.IsVisible) ProcessTimeText.Text = s.ProcessesTime is DateTimeOffset t ? $"Aggiornamento processi {t:HH:mm:ss}" : "N/D";
         if (SensorGrid.IsVisible) SensorGrid.ItemsSource = s.Sensors;
         StatusText.Text = $"Ultimo campione {s.Time:HH:mm:ss} · {count} campioni · acquisizione {s.SampleMs:0} ms";
-        Footer.Text = $"Monitoraggio locale • v0.1.4 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
+        Footer.Text = $"Monitoraggio locale • v0.1.5 • {incidents.Count} scatti registrati • {history.Count} campioni conservati • MonitorX {Percent(s.MonitorCpuPercent)} CPU / {s.MonitorRamMb:0} MB RAM";
         var notices = new List<string>();
         foreach (var (name, value) in new[] { ("CPU", s.Cpu), ("RAM", s.Ram), ("GPU", s.Gpu), ("Disco", s.Disk) })
             if (value >= 90) notices.Add($"{name} ≥ 90%: possibile saturazione, da interpretare rispetto al carico di lavoro.");
@@ -153,9 +153,10 @@ public partial class MainWindow : Window
     }
     private async void Scan(object sender, RoutedEventArgs e)
     {
-        ScanButton.IsEnabled = false; ScanStatus.Text = "Analisi in corso…";
+        ScanButton.IsEnabled = false; DriverScanButton.IsEnabled=false; ScanStatus.Text = "Analisi in corso…";
         try {
             diagnostics = await Task.Run(Diagnostics.Run);
+            driverAudit = await Task.Run(DriverAudit.Read); PresentDrivers();
             VolumeGrid.ItemsSource = diagnostics.Volumes;
             EventGrid.ItemsSource = diagnostics.Events;
             StartupGrid.ItemsSource = diagnostics.Startup;
@@ -163,7 +164,7 @@ public partial class MainWindow : Window
             ScanStatus.Text = $"Analisi completata · {diagnostics.Events.Count} eventi · {diagnostics.Warnings.Count} limitazioni" +
                 (diagnostics.Warnings.Count > 0 ? "\n" + string.Join("\n", diagnostics.Warnings) : "");
         } catch (Exception ex) { ScanStatus.Text = "Analisi non riuscita: " + ex.Message; }
-        finally { ScanButton.IsEnabled = true; }
+        finally { ScanButton.IsEnabled = true; DriverScanButton.IsEnabled=true; }
     }
     private void EventSelected(object sender, SelectionChangedEventArgs e)
     {
@@ -179,7 +180,7 @@ public partial class MainWindow : Window
                 var data = samples.Select(s => m.Item2(s)).Where(v=>v.HasValue).Select(v=>v!.Value).ToArray();
                 return new { Metric=m.Item1, Average=data.Length>0?(double?)data.Average():null, Maximum=data.Length>0?(double?)data.Max():null, Above90=data.Count(v=>v>=90), AvailableSamples=data.Length };
             }).ToArray();
-        var report = new { Version="0.1.4", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Benchmark=benchmark, Samples=samples };
+        var report = new { Version="0.1.5", SessionStart=sessionStart, Exported=DateTimeOffset.Now, TotalSamples=count, RetainedSamples=samples.Length, Summary=summary, Incidents=incidents.ToArray(), Diagnostics=diagnostics, FolderScan=folderScan, SpaceScan=spaceScan, Drivers=driverAudit, DriverUpdates=driverUpdates, LocalDriverPackages=localDriverPackages, Benchmark=benchmark, Samples=samples };
         try {
             await Task.Run(() => File.WriteAllText(dialog.FileName, JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented=true })));
             Footer.Text = "Report salvato localmente.";
@@ -291,4 +292,58 @@ public partial class MainWindow : Window
         finally {spaceCancel=null;SpaceButton.IsEnabled=true;CancelSpaceButton.IsEnabled=false;}
     }
     private void CancelSpace(object sender,RoutedEventArgs e)=>spaceCancel?.Cancel();
+
+    private DriverAuditResult? driverAudit;
+    private DriverUpdateResult? driverUpdates;
+    private DriverLocalPackages? localDriverPackages;
+    private async void ScanDrivers(object sender,RoutedEventArgs e) {
+        DriverScanButton.IsEnabled=false; ScanButton.IsEnabled=false; DriverStatus.Text="Inventario in corso…";
+        try {driverAudit=await Task.Run(DriverAudit.Read);PresentDrivers();}
+        catch(Exception ex){DriverStatus.Text="Inventario non riuscito: "+ex.Message;}
+        finally{DriverScanButton.IsEnabled=true;ScanButton.IsEnabled=true;}
+    }
+    private void PresentDrivers() {
+        if(driverAudit==null)return;
+        DriverStatus.Text=$"{driverAudit.Drivers.Count} driver rilevati · {driverAudit.Changes.Count} cambi registrati · {driverAudit.Warnings.Count} limitazioni"+(driverAudit.Warnings.Count>0?"\n"+string.Join("\n",driverAudit.Warnings):"");
+        DriverChangesGrid.ItemsSource=driverAudit.Changes;DriverEventsGrid.ItemsSource=driverAudit.Events;RefreshDrivers();
+    }
+    private void FilterDrivers(object sender,TextChangedEventArgs e)=>RefreshDrivers();
+    private void RefreshDrivers() {
+        if(DriversGrid==null||DriverFilter==null||driverAudit==null)return;
+        var q=DriverFilter.Text.Trim();
+        DriversGrid.ItemsSource=driverAudit.Drivers.Where(d=>d.Name.Contains(q,StringComparison.OrdinalIgnoreCase)||d.Provider.Contains(q,StringComparison.OrdinalIgnoreCase)||d.Class.Contains(q,StringComparison.OrdinalIgnoreCase)||d.Version.Contains(q,StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+    private void DriverSelected(object sender,SelectionChangedEventArgs e)=>PresentSelectedDriver();
+    private void PresentSelectedDriver() {
+        if(DriverDetail==null||DriversGrid.SelectedItem is not DriverReading d)return;
+        var matches=driverUpdates?.Candidates.Where(c=>c.HardwareId!="N/D"&&d.HardwareIds.Contains(c.HardwareId,StringComparer.OrdinalIgnoreCase)).Select(c=>c.Title).ToList();
+        string candidates=matches==null?"Ricerca aggiornamenti non eseguita":matches.Count==0?"Nessun candidato associato tramite ID hardware (non prova che sia aggiornato)":"Candidati Windows Update: "+string.Join(" · ",matches);
+        DriverDetail.Text=$"{d.Name} · INF {d.Inf} · Firma: {(d.Signed==true?"sì":d.Signed==false?"no":"N/D")} · Presente: {(d.Present==true?"sì":d.Present==false?"no":"N/D")}\nVersione: {d.Version} · Data: {d.DriverDate} · Problema PnP: {d.ProblemCode?.ToString()??"N/D"}\n{candidates}\nID istanza: {d.DeviceId}";
+    }
+    private async void SearchDriverUpdates(object sender,RoutedEventArgs e) {
+        if(MessageBox.Show(this,"Cercare aggiornamenti driver applicabili tramite Windows Update? Richiede Internet e può durare alcuni minuti. Non installa nulla.","Ricerca driver",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        DriverUpdateButton.IsEnabled=false;DriverUpdateStatus.Text="Windows Update: ricerca in corso…";
+        try {
+            driverUpdates=await Task.Run(DriverAudit.SearchUpdates);
+            DriverUpdatesGrid.ItemsSource=driverUpdates.Candidates;
+            DriverUpdateStatus.Text=driverUpdates.Status+" · I driver OEM possono essere più recenti o più adatti; non è una valutazione di stabilità.";
+            PresentSelectedDriver();
+        }catch(Exception ex){DriverUpdateStatus.Text=ex.Message;}
+        finally{DriverUpdateButton.IsEnabled=true;}
+    }
+    private async void InspectLocalDrivers(object sender,RoutedEventArgs e) {
+        if(DriversGrid.SelectedItem is not DriverReading d){LocalDriverText.Text="Seleziona un dispositivo.";return;}
+        DriverLocalButton.IsEnabled=false;LocalDriverText.Text="Lettura pacchetti locali…";
+        try {localDriverPackages=await DriverAudit.LocalPackages(d,stop.Token);LocalDriverText.Text=$"{d.Name} · esito {localDriverPackages.ExitCode?.ToString()??"N/D"}\n"+localDriverPackages.Output;}
+        catch(Exception ex){LocalDriverText.Text="Lettura non riuscita: "+ex.Message;}
+        finally{DriverLocalButton.IsEnabled=true;}
+    }
+    private void DriverEventSelected(object sender,SelectionChangedEventArgs e){if(DriverEventText!=null&&DriverEventsGrid.SelectedItem is EventReading ev)DriverEventText.Text=ev.Message;}
+    private void OpenNvidia(object sender,RoutedEventArgs e)=>OpenDriverSite("https://www.nvidia.com/en-us/drivers/");
+    private void OpenAmd(object sender,RoutedEventArgs e)=>OpenDriverSite("https://www.amd.com/en/support/download/drivers.html");
+    private void OpenAsus(object sender,RoutedEventArgs e)=>OpenDriverSite("https://www.asus.com/support/download-center/");
+    private void OpenDriverSite(string url) {
+        try{using var p=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url){UseShellExecute=true});}
+        catch(Exception ex){DriverStatus.Text=ex.Message;}
+    }
 }
